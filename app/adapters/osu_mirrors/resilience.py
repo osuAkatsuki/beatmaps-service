@@ -3,6 +3,13 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import StrEnum
 
+from app.repositories.beatmap_mirror_requests import MirrorResource
+
+# A healthy mirror can lack some of what others have: one that lacks a quarter
+# of all beatmapsets misses 10 in a row about once in a million times, if the
+# sets it lacks are spread evenly.
+MISS_THRESHOLD = 10
+
 
 class CircuitState(StrEnum):
     CLOSED = "closed"  # Normal operation, requests allowed
@@ -117,23 +124,36 @@ class MirrorHealth:
     """
 
     circuit: CircuitBreaker = field(default_factory=CircuitBreaker)
+    # Opened by misses: answers of "not found" for a resource that another
+    # mirror then served. Lacking one type of resource says nothing about
+    # serving the others, so each type has its own.
+    miss_circuits: dict[MirrorResource, CircuitBreaker] = field(default_factory=dict)
     rate_limiter: TokenBucket | None = field(default=None)
 
     # Exponential moving average of successful request latency (seconds)
     latency_ema: float = field(default=1.0)
     latency_ema_alpha: float = field(default=0.3)  # Weight for new observations
 
-    def is_available(self) -> bool:
-        """Check if this mirror is available for requests."""
+    def _miss_circuit(self, resource: MirrorResource) -> CircuitBreaker:
+        return self.miss_circuits.setdefault(
+            resource,
+            CircuitBreaker(failure_threshold=MISS_THRESHOLD),
+        )
+
+    def is_available(self, resource: MirrorResource) -> bool:
+        """Check if this mirror is available for requests for a resource."""
         if not self.circuit.should_allow_request():
+            return False
+        if not self._miss_circuit(resource).should_allow_request():
             return False
         if self.rate_limiter is not None and not self.rate_limiter.try_acquire():
             return False
         return True
 
-    def record_success(self, latency_seconds: float) -> None:
-        """Record a successful request with its latency."""
+    def record_success(self, resource: MirrorResource, latency_seconds: float) -> None:
+        """Record a request that served the resource, with its latency."""
         self.circuit.record_success()
+        self._miss_circuit(resource).record_success()
         # Update EMA: new_ema = alpha * observation + (1 - alpha) * old_ema
         self.latency_ema = (
             self.latency_ema_alpha * latency_seconds
@@ -143,3 +163,7 @@ class MirrorHealth:
     def record_failure(self) -> None:
         """Record a failed request."""
         self.circuit.record_failure()
+
+    def record_miss(self, resource: MirrorResource) -> None:
+        """Record that the mirror lacked a resource that another mirror served."""
+        self._miss_circuit(resource).record_failure()

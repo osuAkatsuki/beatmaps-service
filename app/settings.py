@@ -34,6 +34,8 @@ AWS_S3_SECRET_ACCESS_KEY = os.environ["AWS_S3_SECRET_ACCESS_KEY"]
 
 DISCORD_BEATMAP_UPDATES_WEBHOOK_URL = os.environ["DISCORD_BEATMAP_UPDATES_WEBHOOK_URL"]
 
-MINO_INCREASED_RATELIMIT_KEY = os.environ["MINO_INCREASED_RATELIMIT_KEY"]
-
-OSU_DIRECT_INCREASED_RATELIMIT_KEY = os.environ["OSU_DIRECT_INCREASED_RATELIMIT_KEY"]
+# Whitespace around the key, such as a stray "\r", makes the header invalid,
+# and httpx then writes the whole key into an error that is logged and saved.
+OSU_DIRECT_INCREASED_RATELIMIT_KEY = os.environ[
+    "OSU_DIRECT_INCREASED_RATELIMIT_KEY"
+].strip()

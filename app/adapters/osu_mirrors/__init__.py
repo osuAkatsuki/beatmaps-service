@@ -41,9 +41,6 @@ def truncate_string(s: str | None) -> str | None:
 BEATMAP_MIRRORS: list[AbstractBeatmapMirror] = [
     OsuDirectMirror(),
     NekohaMirror(),
-    # MinoCentralMirror(),  # Disabled as it serves no map files
-    # MinoUSMirror(),  # Disabled as the hostname no longer resolves
-    # MinoSingaporeMirror(),  # Disabled as the hostname no longer resolves
     # NerinyanMirror(),  # Disabled as it answers 404 for every map
     # GatariMirror(),  # Disabled as ratelimit is very low
     # RippleMirror(),  # Disabled as only ranked maps are supported
@@ -81,7 +78,8 @@ def get_available_mirrors(
     available = [
         mirror
         for mirror in BEATMAP_MIRRORS
-        if resource in mirror.supported_resources and mirror.health.is_available()
+        if resource in mirror.supported_resources
+        and mirror.health.is_available(resource)
     ]
     # Sort by latency (fastest first)
     available.sort(key=lambda m: m.health.latency_ema)
@@ -94,7 +92,10 @@ async def hedged_fetch(
     resource: MirrorResource,
     resource_id: int,
     validate_func: Callable[[T], bool] | None = None,
-) -> tuple[AbstractBeatmapMirror, BeatmapMirrorResponse[T]] | None:
+) -> tuple[
+    tuple[AbstractBeatmapMirror, BeatmapMirrorResponse[T]] | None,
+    list[AbstractBeatmapMirror],
+]:
     """
     Race multiple mirrors and return the first successful response.
 
@@ -109,14 +110,16 @@ async def hedged_fetch(
         validate_func: Optional validation function for the response data
 
     Returns:
-        Tuple of (mirror, response) on success, None if all mirrors failed
+        Tuple of (mirror, response) on success, None if all mirrors failed,
+        and the mirrors that answered they don't have the resource
     """
+    mirrors_without_resource: list[AbstractBeatmapMirror] = []
     if not mirrors:
         logging.warning(
             "No available mirrors for hedged fetch",
             extra={"resource": resource, "resource_id": resource_id},
         )
-        return None
+        return None, mirrors_without_resource
 
     async def fetch_with_tracking(
         mirror: AbstractBeatmapMirror,
@@ -165,15 +168,16 @@ async def hedged_fetch(
                         response.error_message = "Validation failed"
 
                 # Update circuit breaker state
-                if is_valid:
-                    mirror.health.record_success(elapsed)
-                    if response.data is not None:
-                        # Found valid data - cancel remaining tasks and return
-                        result = (mirror, response)
-                        for t in pending:
-                            t.cancel()
-                        pending = set()
-                        break
+                if is_valid and response.data is None:
+                    mirrors_without_resource.append(mirror)
+                elif is_valid:
+                    mirror.health.record_success(resource, elapsed)
+                    # Found valid data - cancel remaining tasks and return
+                    result = (mirror, response)
+                    for t in pending:
+                        t.cancel()
+                    pending = set()
+                    break
                 else:
                     mirror.health.record_failure()
                     logging.warning(
@@ -192,7 +196,7 @@ async def hedged_fetch(
         for task in pending:
             task.cancel()
 
-    return result
+    return result, mirrors_without_resource
 
 
 async def fetch_with_fallback(
@@ -220,7 +224,7 @@ async def fetch_with_fallback(
         return None
 
     # First, try hedged request with top mirrors
-    result = await hedged_fetch(
+    result, mirrors_without_resource = await hedged_fetch(
         mirrors=available[:hedge_count],
         fetch_func=fetch_func,
         resource=resource,
@@ -243,7 +247,7 @@ async def fetch_with_fallback(
 
     # Hedged request failed, try remaining mirrors sequentially
     for mirror in available[hedge_count:]:
-        if not mirror.health.is_available():
+        if not mirror.health.is_available(resource):
             continue
 
         started_at = time.time()
@@ -270,18 +274,32 @@ async def fetch_with_fallback(
             if not validate_func(response.data):
                 is_valid = False
 
-        if is_valid:
-            mirror.health.record_success(elapsed)
-            if response.data is not None:
-                logging.debug(
-                    "Served resource from mirror (fallback)",
+        if is_valid and response.data is None:
+            mirrors_without_resource.append(mirror)
+        elif is_valid:
+            mirror.health.record_success(resource, elapsed)
+            # A "not found" counts against a mirror only when a mirror asked
+            # after it served the resource, so that a resource that no mirror
+            # has costs none of them anything.
+            for mirror_without_resource in mirrors_without_resource:
+                mirror_without_resource.health.record_miss(resource)
+                logging.info(
+                    "Mirror lacked a resource that another mirror served",
                     extra={
-                        "mirror_name": mirror.name,
+                        "mirror_name": mirror_without_resource.name,
                         "resource": resource,
                         "resource_id": resource_id,
                     },
                 )
-                return response.data
+            logging.debug(
+                "Served resource from mirror (fallback)",
+                extra={
+                    "mirror_name": mirror.name,
+                    "resource": resource,
+                    "resource_id": resource_id,
+                },
+            )
+            return response.data
         else:
             mirror.health.record_failure()
             logging.warning(

@@ -24,7 +24,6 @@ os.environ.setdefault("AWS_S3_BUCKET_NAME", "test")
 os.environ.setdefault("AWS_S3_ACCESS_KEY_ID", "test")
 os.environ.setdefault("AWS_S3_SECRET_ACCESS_KEY", "test")
 os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
-os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app import settings
@@ -195,6 +194,188 @@ class FetchBeatmapZipDataTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(data)
         self.assertEqual(len(network.requests), 2)
+
+
+def nekoha_lacks_every_fourth_set(request: httpx.Request) -> httpx.Response:
+    beatmapset_id = int(request.url.path.split("/")[3])
+    if beatmapset_id % 4 == 0:
+        return httpx.Response(404)
+    return httpx.Response(200, content=OSZ_DATA)
+
+
+class MirrorWithoutBeatmapsetTestCase(unittest.IsolatedAsyncioTestCase):
+    """A "not found" counts against a mirror only when another mirror served it."""
+
+    def setUp(self) -> None:
+        # Nekoha answers faster than osu.direct, so it's asked first
+        self.nekoha = NekohaMirror()
+        self.nekoha.health.latency_ema = 0.2
+        self.osu_direct = OsuDirectMirror()
+        self.osu_direct.health.latency_ema = 1.7
+        self.osu_direct.health.latency_ema_alpha = 0.0
+
+    async def download(self, network: FakeNetwork, beatmapset_ids: range) -> None:
+        with (
+            patch.object(
+                osu_mirrors, "BEATMAP_MIRRORS", [self.nekoha, self.osu_direct]
+            ),
+            patch.object(
+                osu_mirrors.beatmap_mirror_requests,
+                "create",
+                AsyncMock(),
+            ),
+            patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                autospec=True,
+                side_effect=network.handle_async_request,
+            ),
+        ):
+            for beatmapset_id in beatmapset_ids:
+                await osu_mirrors.fetch_beatmap_zip_data(beatmapset_id)
+
+    async def test_mirror_that_has_nothing_is_shut_off(self) -> None:
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": answer_with(404),
+                "osu.direct": answer_with(200, OSZ_DATA),
+            },
+        )
+
+        await self.download(network, range(1, 11))
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 10)
+
+        await self.download(network, range(11, 21))
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 10)
+        self.assertEqual(len(network.requests_to("osu.direct")), 20)
+
+    async def test_mirror_that_lacks_some_sets_stays_in_use(self) -> None:
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": nekoha_lacks_every_fourth_set,
+                "osu.direct": answer_with(200, OSZ_DATA),
+            },
+        )
+
+        await self.download(network, range(1, 1001))
+
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 1000)
+        self.assertEqual(len(network.requests_to("osu.direct")), 250)
+
+    async def test_mirror_that_lacks_nine_sets_in_a_row_stays_in_use(self) -> None:
+        def nekoha_lacks_first_nine_sets(request: httpx.Request) -> httpx.Response:
+            beatmapset_id = int(request.url.path.split("/")[3])
+            if beatmapset_id <= 9:
+                return httpx.Response(404)
+            return httpx.Response(200, content=OSZ_DATA)
+
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": nekoha_lacks_first_nine_sets,
+                "osu.direct": answer_with(200, OSZ_DATA),
+            },
+        )
+
+        await self.download(network, range(1, 21))
+
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 20)
+
+    async def test_mirror_that_has_nothing_is_shut_off_while_another_fails_at_times(
+        self,
+    ) -> None:
+        def osu_direct_fails_every_fifth_set(request: httpx.Request) -> httpx.Response:
+            beatmapset_id = int(request.url.path.split("/")[3])
+            if beatmapset_id % 5 == 0:
+                return httpx.Response(429)
+            return httpx.Response(200, content=OSZ_DATA)
+
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": answer_with(404),
+                "osu.direct": osu_direct_fails_every_fifth_set,
+            },
+        )
+
+        await self.download(network, range(1, 31))
+
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 12)
+
+    async def test_mirror_lacking_sets_stays_in_use_for_other_resources(self) -> None:
+        # Here osu.direct is the faster one, so it's asked first
+        self.nekoha.health.latency_ema = 1.7
+        self.nekoha.health.latency_ema_alpha = 0.0
+        self.osu_direct.health.latency_ema = 0.2
+        network = FakeNetwork(
+            {
+                "osu.direct": answer_with(404),
+                "mirror.nekoha.moe": answer_with(200, OSZ_DATA),
+            },
+        )
+
+        await self.download(network, range(1, 11))
+
+        with patch.object(
+            osu_mirrors,
+            "BEATMAP_MIRRORS",
+            [self.nekoha, self.osu_direct],
+        ):
+            osz_mirrors = osu_mirrors.get_available_mirrors(MirrorResource.OSZ_FILE)
+            background_mirrors = osu_mirrors.get_available_mirrors(
+                MirrorResource.BACKGROUND_IMAGE,
+            )
+        self.assertEqual([mirror.name for mirror in osz_mirrors], ["nekoha"])
+        self.assertEqual([mirror.name for mirror in background_mirrors], ["osu_direct"])
+
+    async def test_mirror_that_lacks_sets_while_racing_another_stays_in_use(
+        self,
+    ) -> None:
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": nekoha_lacks_every_fourth_set,
+                "osu.direct": answer_with(200, OSZ_DATA),
+            },
+        )
+
+        with (
+            patch.object(
+                osu_mirrors, "BEATMAP_MIRRORS", [self.nekoha, self.osu_direct]
+            ),
+            patch.object(
+                osu_mirrors.beatmap_mirror_requests,
+                "create",
+                AsyncMock(),
+            ),
+            patch.object(
+                httpx.AsyncHTTPTransport,
+                "handle_async_request",
+                autospec=True,
+                side_effect=network.handle_async_request,
+            ),
+        ):
+            for beatmapset_id in range(4, 84, 4):
+                await osu_mirrors.fetch_with_fallback(
+                    resource=MirrorResource.OSZ_FILE,
+                    resource_id=beatmapset_id,
+                    fetch_func=lambda m, set_id=beatmapset_id: m.fetch_beatmap_zip_data(
+                        set_id,
+                    ),
+                    hedge_count=2,
+                )
+
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 20)
+
+    async def test_sets_no_mirror_has_shut_off_no_mirror(self) -> None:
+        network = FakeNetwork(
+            {
+                "mirror.nekoha.moe": answer_with(404),
+                "osu.direct": answer_with(404),
+            },
+        )
+
+        await self.download(network, range(1, 21))
+
+        self.assertEqual(len(network.requests_to("mirror.nekoha.moe")), 20)
+        self.assertEqual(len(network.requests_to("osu.direct")), 20)
 
 
 if __name__ == "__main__":
