@@ -8,10 +8,7 @@ from typing import TypeVar
 
 from app.adapters.osu_mirrors.backends import AbstractBeatmapMirror
 from app.adapters.osu_mirrors.backends import BeatmapMirrorResponse
-from app.adapters.osu_mirrors.backends.mino import MinoCentralMirror
-from app.adapters.osu_mirrors.backends.mino import MinoSingaporeMirror
-from app.adapters.osu_mirrors.backends.mino import MinoUSMirror
-from app.adapters.osu_mirrors.backends.nerinyan import NerinyanMirror
+from app.adapters.osu_mirrors.backends.nekoha import NekohaMirror
 from app.adapters.osu_mirrors.backends.osu_direct import OsuDirectMirror
 from app.common_models import CheesegullBeatmap
 from app.common_models import CheesegullBeatmapset
@@ -24,6 +21,9 @@ ZIP_FILE_HEADER = b"PK\x03\x04"
 
 # How many mirrors to race simultaneously
 HEDGE_COUNT = 2
+
+# .osz files are large, so racing mirrors would download each one twice
+OSZ_FILE_HEDGE_COUNT = 1
 
 # Max length for varchar(255) columns in database
 MAX_VARCHAR_LENGTH = 255
@@ -40,10 +40,11 @@ def truncate_string(s: str | None) -> str | None:
 
 BEATMAP_MIRRORS: list[AbstractBeatmapMirror] = [
     OsuDirectMirror(),
-    MinoCentralMirror(),
-    MinoUSMirror(),
-    MinoSingaporeMirror(),
-    NerinyanMirror(),
+    NekohaMirror(),
+    # MinoCentralMirror(),  # Disabled as it serves no map files
+    # MinoUSMirror(),  # Disabled as the hostname no longer resolves
+    # MinoSingaporeMirror(),  # Disabled as the hostname no longer resolves
+    # NerinyanMirror(),  # Disabled as it answers 404 for every map
     # GatariMirror(),  # Disabled as ratelimit is very low
     # RippleMirror(),  # Disabled as only ranked maps are supported
 ]
@@ -126,10 +127,7 @@ async def hedged_fetch(
         return mirror, response, elapsed
 
     # Create tasks for all mirrors
-    tasks = [
-        asyncio.create_task(fetch_with_tracking(mirror))
-        for mirror in mirrors[:HEDGE_COUNT]
-    ]
+    tasks = [asyncio.create_task(fetch_with_tracking(mirror)) for mirror in mirrors]
 
     result: tuple[AbstractBeatmapMirror, BeatmapMirrorResponse[T]] | None = None
     pending = set(tasks)
@@ -202,12 +200,13 @@ async def fetch_with_fallback(
     resource_id: int,
     fetch_func: Callable[[AbstractBeatmapMirror], Awaitable[BeatmapMirrorResponse[T]]],
     validate_func: Callable[[T], bool] | None = None,
+    hedge_count: int = HEDGE_COUNT,
 ) -> T | None:
     """
     Fetch a resource using hedged requests with fallback.
 
-    First tries racing the top mirrors. If all fail, tries remaining mirrors
-    one at a time as a fallback.
+    First tries racing the top `hedge_count` mirrors. If all fail, tries
+    remaining mirrors one at a time as a fallback.
 
     Returns the data on success, None if all mirrors failed.
     """
@@ -222,7 +221,7 @@ async def fetch_with_fallback(
 
     # First, try hedged request with top mirrors
     result = await hedged_fetch(
-        mirrors=available[:HEDGE_COUNT],
+        mirrors=available[:hedge_count],
         fetch_func=fetch_func,
         resource=resource,
         resource_id=resource_id,
@@ -243,7 +242,7 @@ async def fetch_with_fallback(
         return response.data
 
     # Hedged request failed, try remaining mirrors sequentially
-    for mirror in available[HEDGE_COUNT:]:
+    for mirror in available[hedge_count:]:
         if not mirror.health.is_available():
             continue
 
@@ -325,9 +324,10 @@ async def fetch_one_cheesegull_beatmapset(
 
 async def fetch_beatmap_zip_data(beatmapset_id: int) -> bytes | None:
     """
-    Fetch a beatmapset .osz file using hedged requests.
+    Fetch a beatmapset .osz file from one mirror at a time.
 
-    Races multiple mirrors simultaneously and returns the first valid response.
+    Asks the fastest available mirror, and the next one only when it fails,
+    has no such beatmapset, or answers with something that isn't a zip file.
     Uses circuit breakers to avoid repeatedly hitting failing mirrors.
     """
     return await fetch_with_fallback(
@@ -335,6 +335,7 @@ async def fetch_beatmap_zip_data(beatmapset_id: int) -> bytes | None:
         resource_id=beatmapset_id,
         fetch_func=lambda m: m.fetch_beatmap_zip_data(beatmapset_id),
         validate_func=is_valid_zip_file,
+        hedge_count=OSZ_FILE_HEDGE_COUNT,
     )
 
 

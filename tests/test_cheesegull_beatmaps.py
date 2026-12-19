@@ -22,6 +22,7 @@ os.environ.setdefault("AWS_S3_ACCESS_KEY_ID", "test")
 os.environ.setdefault("AWS_S3_SECRET_ACCESS_KEY", "test")
 os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
 os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
+os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.usecases import cheesegull_beatmaps
