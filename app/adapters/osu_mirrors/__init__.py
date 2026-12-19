@@ -70,7 +70,8 @@ def get_available_mirrors(
 
     Filters by:
     - Resource support
-    - Circuit breaker state (not open)
+    - Circuit breaker state (not open), both for failures and for misses of
+      this resource
     - Rate limiter (has capacity)
 
     Returns mirrors sorted by latency EMA (fastest first).
@@ -105,7 +106,8 @@ async def hedged_fetch(
     Args:
         mirrors: List of mirrors to try (should be pre-filtered for availability)
         fetch_func: Async function to call on each mirror
-        resource: The type of resource being fetched (for logging)
+        resource: The type of resource being fetched (for logging, and to
+            reset the miss breaker for it on success)
         resource_id: The ID of the resource being fetched (for logging)
         validate_func: Optional validation function for the response data
 

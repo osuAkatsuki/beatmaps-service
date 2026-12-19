@@ -40,7 +40,8 @@ class OsuDirectKeyTestCase(unittest.TestCase):
         self.assertEqual(settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY, "some-key")
 
     def test_missing_key_stops_the_service(self) -> None:
-        with patch.dict(os.environ):
+        # A local .env would put the key back when settings loads it.
+        with patch.dict(os.environ), patch("dotenv.load_dotenv"):
             del os.environ["OSU_DIRECT_INCREASED_RATELIMIT_KEY"]
 
             with self.assertRaises(KeyError):
