@@ -164,6 +164,14 @@ async def fetch_one_by_id(beatmap_id: int, /) -> AkatsukiBeatmap | None:
     return _parse_akatsuki_beatmap_record(rec)
 
 
+async def fetch_md5s_by_beatmapset_id(beatmapset_id: int, /) -> set[str]:
+    query = """\
+        SELECT beatmap_md5 FROM beatmaps WHERE beatmapset_id = :beatmapset_id
+    """
+    recs = await state.database.fetch_all(query, {"beatmapset_id": beatmapset_id})
+    return {rec["beatmap_md5"] for rec in recs}
+
+
 async def fetch_many(
     *,
     only_custom_ranked: bool = False,
