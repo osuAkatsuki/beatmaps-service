@@ -35,3 +35,8 @@ AWS_S3_SECRET_ACCESS_KEY = os.environ["AWS_S3_SECRET_ACCESS_KEY"]
 DISCORD_BEATMAP_UPDATES_WEBHOOK_URL = os.environ["DISCORD_BEATMAP_UPDATES_WEBHOOK_URL"]
 
 MINO_INCREASED_RATELIMIT_KEY = os.environ["MINO_INCREASED_RATELIMIT_KEY"]
+
+# Optional: without it, osu.direct applies its keyless rate limit
+OSU_DIRECT_INCREASED_RATELIMIT_KEY = (
+    os.environ.get("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "").strip() or None
+)

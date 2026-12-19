@@ -19,6 +19,11 @@ from app.api import api_router
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.configure_logging()
+    if settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY is None:
+        logging.warning(
+            "OSU_DIRECT_INCREASED_RATELIMIT_KEY is not set; "
+            "osu.direct will apply its keyless rate limit",
+        )
     await state.database.connect()
 
     aws_session = aiobotocore.session.get_session()
