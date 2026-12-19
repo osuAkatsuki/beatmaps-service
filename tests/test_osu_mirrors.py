@@ -217,7 +217,9 @@ class MirrorWithoutBeatmapsetTestCase(unittest.IsolatedAsyncioTestCase):
     async def download(self, network: FakeNetwork, beatmapset_ids: range) -> None:
         with (
             patch.object(
-                osu_mirrors, "BEATMAP_MIRRORS", [self.nekoha, self.osu_direct]
+                osu_mirrors,
+                "BEATMAP_MIRRORS",
+                [self.nekoha, self.osu_direct],
             ),
             patch.object(
                 osu_mirrors.beatmap_mirror_requests,
@@ -338,7 +340,9 @@ class MirrorWithoutBeatmapsetTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(
-                osu_mirrors, "BEATMAP_MIRRORS", [self.nekoha, self.osu_direct]
+                osu_mirrors,
+                "BEATMAP_MIRRORS",
+                [self.nekoha, self.osu_direct],
             ),
             patch.object(
                 osu_mirrors.beatmap_mirror_requests,
