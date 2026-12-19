@@ -1,5 +1,3 @@
-from typing import Any
-
 import httpx
 from typing_extensions import override
 
@@ -21,31 +19,6 @@ class OsuDirectMirror(AbstractBeatmapMirror):
         MirrorResource.CHEESEGULL_BEATMAPSET,
     }
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.http_client.event_hooks["request"].append(
-            self._send_ratelimit_key_only_to_osu_direct,
-        )
-
-    async def _send_ratelimit_key_only_to_osu_direct(
-        self,
-        request: httpx.Request,
-    ) -> None:
-        # Runs for every redirect hop too, as httpx copies headers to them:
-        # downloads redirect to a storage host that must not get the key.
-        osu_direct_url = httpx.URL(self.base_url)
-        is_to_osu_direct = (
-            request.url.scheme == osu_direct_url.scheme
-            and request.url.host == osu_direct_url.host
-            and request.url.port == osu_direct_url.port
-        )
-        if is_to_osu_direct and settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY is not None:
-            request.headers["x-ratelimit-key"] = (
-                settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY
-            )
-        else:
-            request.headers.pop("x-ratelimit-key", None)
-
     @override
     async def fetch_one_cheesegull_beatmap(
         self,
@@ -55,6 +28,9 @@ class OsuDirectMirror(AbstractBeatmapMirror):
         try:
             response = await self.http_client.get(
                 f"{self.base_url}/api/b/{beatmap_id}",
+                headers={
+                    "x-ratelimit-key": settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY,
+                },
             )
             if response.status_code in (404, 451):
                 return BeatmapMirrorResponse(
@@ -88,6 +64,9 @@ class OsuDirectMirror(AbstractBeatmapMirror):
         try:
             response = await self.http_client.get(
                 f"{self.base_url}/api/s/{beatmapset_id}",
+                headers={
+                    "x-ratelimit-key": settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY,
+                },
             )
             if response.status_code in (404, 451):
                 return BeatmapMirrorResponse(
@@ -121,6 +100,9 @@ class OsuDirectMirror(AbstractBeatmapMirror):
         try:
             response = await self.http_client.get(
                 f"{self.base_url}/api/d/{beatmapset_id}",
+                headers={
+                    "x-ratelimit-key": settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY,
+                },
             )
             if response.status_code in (404, 451):
                 return BeatmapMirrorResponse(
@@ -154,6 +136,9 @@ class OsuDirectMirror(AbstractBeatmapMirror):
         try:
             response = await self.http_client.get(
                 f"{self.base_url}/api/media/background/{beatmap_id}",
+                headers={
+                    "x-ratelimit-key": settings.OSU_DIRECT_INCREASED_RATELIMIT_KEY,
+                },
             )
             if response.status_code in (404, 451):
                 return BeatmapMirrorResponse(
