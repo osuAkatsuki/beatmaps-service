@@ -250,7 +250,10 @@ class OszFilesTestCase(unittest.IsolatedAsyncioTestCase):
         self.s3.writes_held.set()
         await job_scheduling.await_running_jobs(timeout=5)
         await self.download(3)
-        self.assertEqual(sorted(self.s3.objects), ["osz/1.osz", "osz/2.osz", "osz/3.osz"])
+        self.assertEqual(
+            sorted(self.s3.objects),
+            ["osz/1.osz", "osz/2.osz", "osz/3.osz"],
+        )
 
     async def test_copy_that_takes_too_long_to_save_is_given_up(self) -> None:
         self.s3.writes_held.clear()
