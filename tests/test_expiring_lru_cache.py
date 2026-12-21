@@ -134,15 +134,15 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
         cache.set(1, 1, ttl=ONE_MINUTE)
 
         with self.assertLogs(level="INFO") as logs:
-            for lookup in range(LOOKUPS_PER_STATS_LOG):
+            for lookup in range(2 * LOOKUPS_PER_STATS_LOG):
                 cache.get(1 if lookup % 4 else 2)
 
-        self.assertEqual(len(logs.records), 1)
-        record = logs.records[0]
-        self.assertEqual(record.getMessage(), "Cache lookup stats")
-        self.assertEqual(record.cache, "test")
-        self.assertEqual(record.hits, LOOKUPS_PER_STATS_LOG * 3 // 4)
-        self.assertEqual(record.misses, LOOKUPS_PER_STATS_LOG // 4)
+        self.assertEqual(len(logs.records), 2)
+        for record in logs.records:
+            self.assertEqual(record.getMessage(), "Cache lookup stats")
+            self.assertEqual(record.cache, "test")
+            self.assertEqual(record.hits, LOOKUPS_PER_STATS_LOG * 3 // 4)
+            self.assertEqual(record.misses, LOOKUPS_PER_STATS_LOG // 4)
 
 
 if __name__ == "__main__":

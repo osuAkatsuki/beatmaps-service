@@ -36,6 +36,15 @@ from app.expiring_lru_cache import ExpiringLruCache
 from app.usecases import cheesegull_beatmaps
 
 OSU_API_RANKED = 1
+TTL_BY_OSU_API_STATUS = {
+    -2: timedelta(minutes=10),  # graveyard
+    -1: timedelta(minutes=10),  # wip
+    0: timedelta(minutes=10),  # pending
+    1: timedelta(days=1),  # ranked
+    2: timedelta(days=1),  # approved
+    3: timedelta(minutes=5),  # qualified
+    4: timedelta(days=1),  # loved
+}
 
 
 def osu_api_beatmap_data(
@@ -341,16 +350,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_entries_expire_by_ranked_status(self) -> None:
-        ttl_by_osu_api_status = {
-            -2: timedelta(minutes=10),  # graveyard
-            -1: timedelta(minutes=10),  # wip
-            0: timedelta(minutes=10),  # pending
-            1: timedelta(days=1),  # ranked
-            2: timedelta(days=1),  # approved
-            3: timedelta(minutes=5),  # qualified
-            4: timedelta(days=1),  # loved
-        }
-        for osu_api_status, ttl in ttl_by_osu_api_status.items():
+        for osu_api_status, ttl in TTL_BY_OSU_API_STATUS.items():
             with self.subTest(osu_api_status=osu_api_status):
                 beatmapset_id = 100 + osu_api_status
                 beatmap_id = 1000 + osu_api_status
@@ -404,28 +404,80 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
                     await fetch_beatmap(beatmap_id)
                     get_beatmap.assert_awaited_once()
 
-    async def test_beatmap_expires_by_its_own_ranked_status(self) -> None:
+    async def test_beatmap_fetched_alone_expires_by_its_ranked_status(self) -> None:
+        for osu_api_status, ttl in TTL_BY_OSU_API_STATUS.items():
+            with self.subTest(osu_api_status=osu_api_status):
+                beatmap_id = 1000 + osu_api_status
+                started_at = time.monotonic()
+                with (
+                    patch("app.expiring_lru_cache.time") as mock_time,
+                    patch.object(
+                        cheesegull_beatmaps.osu_api_v2,
+                        "get_beatmap",
+                        AsyncMock(
+                            return_value=osu_api_beatmap(
+                                beatmap_id,
+                                ranked=osu_api_status,
+                            ),
+                        ),
+                    ) as get_beatmap,
+                ):
+                    mock_time.monotonic.return_value = started_at
+                    await fetch_beatmap(beatmap_id)
+
+                    mock_time.monotonic.return_value = (
+                        started_at + ttl.total_seconds() - 1
+                    )
+                    await fetch_beatmap(beatmap_id)
+                    get_beatmap.assert_awaited_once()
+
+                    mock_time.monotonic.return_value = started_at + ttl.total_seconds()
+                    await fetch_beatmap(beatmap_id)
+                    self.assertEqual(get_beatmap.await_count, 2)
+
+    async def test_beatmapset_lookup_keeps_its_beatmaps_cached_until_it_expires(
+        self,
+    ) -> None:
         started_at = time.monotonic()
-        qualified_beatmap = osu_api_beatmap(10, ranked=3)
+        ranked_ttl_seconds = timedelta(days=1).total_seconds()
 
         with (
             patch("app.expiring_lru_cache.time") as mock_time,
             patch.object(
+                cheesegull_beatmaps,
+                "cheesegull_beatmaps_cache",
+                ExpiringLruCache(name="cheesegull_beatmaps", max_size=2),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(
+                    side_effect=lambda beatmapset_id: osu_api_beatmapset(
+                        beatmapset_id,
+                        beatmap_ids=[beatmapset_id * 10, beatmapset_id * 10 + 1],
+                    ),
+                ),
+            ),
+            patch.object(
                 cheesegull_beatmaps.osu_api_v2,
                 "get_beatmap",
-                AsyncMock(return_value=qualified_beatmap),
+                AsyncMock(side_effect=lambda beatmap_id: osu_api_beatmap(beatmap_id)),
             ) as get_beatmap,
         ):
             mock_time.monotonic.return_value = started_at
-            await fetch_beatmap(10)
+            await fetch_beatmapset(1)
+            # Set 2's beatmaps push set 1's out of the beatmap cache.
+            await fetch_beatmapset(2)
 
-            mock_time.monotonic.return_value = started_at + 5 * 60 - 1
+            mock_time.monotonic.return_value = started_at + ranked_ttl_seconds - 1
+            await fetch_beatmapset(1)
             await fetch_beatmap(10)
-            get_beatmap.assert_awaited_once()
+            await fetch_beatmap(11)
+            get_beatmap.assert_not_awaited()
 
-            mock_time.monotonic.return_value = started_at + 5 * 60
+            mock_time.monotonic.return_value = started_at + ranked_ttl_seconds
             await fetch_beatmap(10)
-            self.assertEqual(get_beatmap.await_count, 2)
+            get_beatmap.assert_awaited_once_with(10)
 
     async def test_not_found_is_cached_for_five_minutes(self) -> None:
         started_at = time.monotonic()

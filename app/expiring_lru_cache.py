@@ -18,6 +18,9 @@ class CacheEntry(Generic[V]):
     expires_at: float  # time.monotonic() seconds
     size: int
 
+    def time_left(self) -> timedelta:
+        return timedelta(seconds=self.expires_at - time.monotonic())
+
 
 class ExpiringLruCache(Generic[K, V]):
     """Holds values in memory, each until its own expiry, up to a total size.

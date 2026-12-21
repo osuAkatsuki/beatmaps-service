@@ -108,6 +108,14 @@ def _cache_beatmapset_and_its_beatmaps(
         ttl=ttl,
         size=max(1, len(cheesegull_beatmapset.ChildrenBeatmaps)),
     )
+    _cache_beatmaps_of(cheesegull_beatmapset, ttl=ttl)
+
+
+def _cache_beatmaps_of(
+    cheesegull_beatmapset: CheesegullBeatmapset,
+    *,
+    ttl: timedelta,
+) -> None:
     for cheesegull_beatmap in cheesegull_beatmapset.ChildrenBeatmaps:
         cheesegull_beatmaps_cache.set(
             cheesegull_beatmap.BeatmapID,
@@ -186,6 +194,10 @@ async def fetch_one_cheesegull_beatmapset(
 ) -> CheesegullBeatmapset | None:
     cached = cheesegull_beatmapsets_cache.get(beatmapset_id)
     if cached is not None:
+        if cached.value is not None:
+            # Keeps the set's beatmaps cached for as long as the set is looked up,
+            # so /b/ lookups of any of them hit.
+            _cache_beatmaps_of(cached.value, ttl=cached.time_left())
         return cached.value
 
     cheesegull_beatmapset: CheesegullBeatmapset | None
