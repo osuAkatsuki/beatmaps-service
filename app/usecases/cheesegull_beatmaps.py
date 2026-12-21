@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime
+from datetime import timedelta
 
 from app.adapters import osu_mirrors
 from app.adapters.osu_api_backoff import OsuApiBackoffError
@@ -12,6 +13,21 @@ from app.common_models import CheesegullBeatmapset
 from app.common_models import CheesegullRankedStatus
 from app.common_models import GameMode
 from app.common_models import RankedStatus
+from app.expiring_lru_cache import ExpiringLruCache
+
+# Each cache holds at most this many beatmaps; a cached beatmapset counts as many
+# as it has difficulties. Measured full, both caches together take 63-95 MB,
+# however many difficulties the cached sets have.
+MAX_CACHED_BEATMAPS = 20_000
+NOT_FOUND_CACHE_TTL = timedelta(minutes=5)
+
+# The osu! API's answers by ID, where None means the osu! API answered "not found".
+cheesegull_beatmaps_cache: ExpiringLruCache[int, CheesegullBeatmap | None] = (
+    ExpiringLruCache(name="cheesegull_beatmaps", max_size=MAX_CACHED_BEATMAPS)
+)
+cheesegull_beatmapsets_cache: ExpiringLruCache[int, CheesegullBeatmapset | None] = (
+    ExpiringLruCache(name="cheesegull_beatmapsets", max_size=MAX_CACHED_BEATMAPS)
+)
 
 
 def cheesegull_beatmap_from_osu_api_beatmap(
@@ -76,22 +92,72 @@ def get_osu_api_v2_search_ranked_status(
     return search_ranked_status
 
 
+def _cache_ttl(osu_api_ranked_status: int) -> timedelta:
+    return RankedStatus.from_osu_api(osu_api_ranked_status).refresh_interval()
+
+
+def _beatmapset_cache_ttl(osu_api_beatmapset: BeatmapsetExtended) -> timedelta:
+    """The shortest TTL of the set's status and its beatmaps' statuses, which can
+    differ (e.g. difficulties left out of a loved set), since the set's entry and
+    its beatmaps' entries expire together."""
+    osu_api_ranked_statuses = [osu_api_beatmapset.ranked] + [
+        osu_api_beatmap.ranked for osu_api_beatmap in osu_api_beatmapset.beatmaps or []
+    ]
+    return min(_cache_ttl(status) for status in osu_api_ranked_statuses)
+
+
+def _cache_beatmapset_and_its_beatmaps(
+    beatmapset_id: int,
+    cheesegull_beatmapset: CheesegullBeatmapset,
+    *,
+    ttl: timedelta,
+) -> None:
+    cheesegull_beatmapsets_cache.set(
+        beatmapset_id,
+        cheesegull_beatmapset,
+        ttl=ttl,
+        size=max(1, len(cheesegull_beatmapset.ChildrenBeatmaps)),
+    )
+    _cache_beatmaps_of(cheesegull_beatmapset, ttl=ttl)
+
+
+def _cache_beatmaps_of(
+    cheesegull_beatmapset: CheesegullBeatmapset,
+    *,
+    ttl: timedelta,
+) -> None:
+    for cheesegull_beatmap in cheesegull_beatmapset.ChildrenBeatmaps:
+        cheesegull_beatmaps_cache.set(
+            cheesegull_beatmap.BeatmapID,
+            cheesegull_beatmap,
+            ttl=ttl,
+        )
+
+
 async def fetch_one_cheesegull_beatmap(
     beatmap_id: int,
     *,
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmap | None:
+    cached = cheesegull_beatmaps_cache.get(beatmap_id)
+    if cached is not None:
+        return cached.value
+
+    cheesegull_beatmap: CheesegullBeatmap | None
     try:
         try:
             osu_api_beatmap = await osu_api_v2.get_beatmap(beatmap_id)
             if osu_api_beatmap is None:
+                cheesegull_beatmaps_cache.set(
+                    beatmap_id,
+                    None,
+                    ttl=NOT_FOUND_CACHE_TTL,
+                )
                 return None
 
-            cheesegull_beatmap: CheesegullBeatmap | None = (
-                cheesegull_beatmap_from_osu_api_beatmap(
-                    osu_api_beatmap,
-                )
+            cheesegull_beatmap = cheesegull_beatmap_from_osu_api_beatmap(
+                osu_api_beatmap,
             )
         except OsuApiBackoffError:
             return None
@@ -102,6 +168,12 @@ async def fetch_one_cheesegull_beatmap(
             )
             if cheesegull_beatmap is None:
                 return None
+        else:
+            cheesegull_beatmaps_cache.set(
+                beatmap_id,
+                cheesegull_beatmap,
+                ttl=_cache_ttl(osu_api_beatmap.ranked),
+            )
 
         logging.debug(
             "Serving cheesegull beatmap",
@@ -130,15 +202,27 @@ async def fetch_one_cheesegull_beatmapset(
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmapset | None:
+    cached = cheesegull_beatmapsets_cache.get(beatmapset_id)
+    if cached is not None:
+        if cached.value is not None:
+            # Keeps the set's beatmaps cached for as long as the set is looked up,
+            # so /b/ lookups of any of them hit.
+            _cache_beatmaps_of(cached.value, ttl=cached.time_left())
+        return cached.value
+
+    cheesegull_beatmapset: CheesegullBeatmapset | None
     try:
         try:
             osu_api_beatmapset = await osu_api_v2.get_beatmapset(beatmapset_id)
             if osu_api_beatmapset is None:
-                return None
-            cheesegull_beatmapset: CheesegullBeatmapset | None = (
-                cheesegull_beatmapset_from_osu_api_beatmapset(
-                    osu_api_beatmapset,
+                cheesegull_beatmapsets_cache.set(
+                    beatmapset_id,
+                    None,
+                    ttl=NOT_FOUND_CACHE_TTL,
                 )
+                return None
+            cheesegull_beatmapset = cheesegull_beatmapset_from_osu_api_beatmapset(
+                osu_api_beatmapset,
             )
         except OsuApiBackoffError:
             return None
@@ -149,6 +233,12 @@ async def fetch_one_cheesegull_beatmapset(
             )
             if cheesegull_beatmapset is None:
                 return None
+        else:
+            _cache_beatmapset_and_its_beatmaps(
+                beatmapset_id,
+                cheesegull_beatmapset,
+                ttl=_beatmapset_cache_ttl(osu_api_beatmapset),
+            )
 
         logging.debug(
             "Serving cheesegull beatmapset",

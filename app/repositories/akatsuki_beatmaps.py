@@ -1,5 +1,4 @@
 from datetime import datetime
-from datetime import timedelta
 from enum import Enum
 
 from databases.interfaces import Record
@@ -50,23 +49,8 @@ class AkatsukiBeatmap(BaseModel):
 
     @property
     def deserves_update(self) -> bool:
-        match self.ranked:
-            case RankedStatus.QUALIFIED:
-                update_interval = timedelta(minutes=5)
-            case RankedStatus.PENDING:
-                update_interval = timedelta(minutes=10)
-            case RankedStatus.LOVED:
-                # loved maps can *technically* be updated
-                update_interval = timedelta(days=1)
-            case RankedStatus.RANKED | RankedStatus.APPROVED:
-                # in very rare cases, the osu! team has updated ranked/appvoed maps
-                # this is usually done to remove things like inappropriate content
-                update_interval = timedelta(days=1)
-            case _:
-                raise NotImplementedError(f"Unknown ranked status: {self.ranked}")
-
         last_updated = datetime.fromtimestamp(self.latest_update)
-        return last_updated <= (datetime.now() - update_interval)
+        return last_updated <= (datetime.now() - self.ranked.refresh_interval())
 
     @property
     def url(self) -> str:
