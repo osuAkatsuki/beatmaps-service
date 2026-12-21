@@ -13,6 +13,9 @@ def main() -> int:
         host=settings.APP_HOST,
         port=settings.APP_PORT,
         access_log=False,
+        # Clients, nginx among them, keep idle connections for up to an hour, and have to
+        # close them before this does.
+        timeout_keep_alive=2 * 60 * 60,
     )
     return 0
 
