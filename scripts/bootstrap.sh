@@ -25,6 +25,8 @@ fi
 
 if [[ $APP_COMPONENT == "api" ]]; then
   exec /scripts/run-api.sh
+elif [[ $APP_COMPONENT == "sync_osu_files" ]]; then
+  exec python -m app.sync_osu_files
 else
   echo "Unknown APP_COMPONENT: $APP_COMPONENT"
   exit 1

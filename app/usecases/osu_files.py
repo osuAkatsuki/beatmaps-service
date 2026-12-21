@@ -11,6 +11,11 @@ def hash_content(content: bytes) -> str:
     return hashlib.md5(content).hexdigest()
 
 
+def osu_file_key(beatmap_id: int) -> str:
+    """Where a beatmap's .osu file is stored in the bucket."""
+    return f"/beatmaps/{beatmap_id}.osu"
+
+
 def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     if not beatmap_osu_file_data:
         return False
@@ -36,7 +41,7 @@ async def _osu_file_cache_expired(
 
 
 async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
-    beatmap_osu_file_data = await aws_s3.get_object_data(f"/beatmaps/{beatmap_id}.osu")
+    beatmap_osu_file_data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
     if beatmap_osu_file_data is not None:
         if not await _osu_file_cache_expired(
             beatmap_id=beatmap_id,
@@ -78,7 +83,7 @@ async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
         return None
 
     await aws_s3.save_object_data(
-        f"/beatmaps/{beatmap_id}.osu",
+        osu_file_key(beatmap_id),
         beatmap_osu_file_data,
     )
     logging.info(
