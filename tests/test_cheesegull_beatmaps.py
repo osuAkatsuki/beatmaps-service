@@ -190,7 +190,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             cache_patch = patch.object(
                 cheesegull_beatmaps,
                 cache_name,
-                ExpiringLruCache(name=cache_name, max_entries=100),
+                ExpiringLruCache(name=cache_name, max_size=100),
             )
             cache_patch.start()
             self.addCleanup(cache_patch.stop)
@@ -284,6 +284,61 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
         assert beatmapset is not None
         self.assertEqual(beatmaps, beatmapset.ChildrenBeatmaps)
         get_beatmap.assert_not_awaited()
+
+    async def test_cached_beatmapsets_count_as_their_difficulties(self) -> None:
+        with (
+            patch.object(
+                cheesegull_beatmaps,
+                "cheesegull_beatmapsets_cache",
+                ExpiringLruCache(name="cheesegull_beatmapsets", max_size=3),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(
+                    side_effect=lambda beatmapset_id: osu_api_beatmapset(
+                        beatmapset_id,
+                        beatmap_ids=[beatmapset_id * 10, beatmapset_id * 10 + 1],
+                    ),
+                ),
+            ) as get_beatmapset,
+        ):
+            await fetch_beatmapset(1)
+            await fetch_beatmapset(2)
+            await fetch_beatmapset(2)
+            await fetch_beatmapset(1)
+
+        self.assertEqual(
+            [call.args[0] for call in get_beatmapset.await_args_list],
+            [1, 2, 1],
+        )
+
+    async def test_unknown_ranked_status_is_logged_and_not_served(self) -> None:
+        unknown_osu_api_status = 99
+
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(
+                    return_value=osu_api_beatmap(10, ranked=unknown_osu_api_status),
+                ),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_mirrors,
+                "fetch_one_cheesegull_beatmap",
+                AsyncMock(),
+            ) as mirror_fetch,
+            self.assertLogs(level="ERROR") as logs,
+        ):
+            result = await fetch_beatmap(10)
+
+        self.assertIsNone(result)
+        mirror_fetch.assert_not_awaited()
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            "Failed to fetch cheesegull beatmap",
+        )
 
     async def test_entries_expire_by_ranked_status(self) -> None:
         ttl_by_osu_api_status = {

@@ -13,7 +13,7 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
     def test_returns_stored_value(self) -> None:
         cache: ExpiringLruCache[int, str | None] = ExpiringLruCache(
             name="test",
-            max_entries=10,
+            max_size=10,
         )
         cache.set(1, "one", ttl=ONE_MINUTE)
         cache.set(2, None, ttl=ONE_MINUTE)
@@ -30,7 +30,7 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
     def test_entry_expires_after_its_ttl(self) -> None:
         cache: ExpiringLruCache[int, str] = ExpiringLruCache(
             name="test",
-            max_entries=10,
+            max_size=10,
         )
         started_at = time.monotonic()
 
@@ -44,8 +44,8 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
             mock_time.monotonic.return_value = started_at + 60
             self.assertIsNone(cache.get(1))
 
-    def test_holds_at_most_max_entries(self) -> None:
-        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_entries=3)
+    def test_holds_at_most_max_size_entries(self) -> None:
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=3)
 
         for key in range(10):
             cache.set(key, key, ttl=ONE_MINUTE)
@@ -56,7 +56,7 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
         )
 
     def test_evicts_least_recently_used_entry(self) -> None:
-        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_entries=2)
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=2)
         cache.set(1, 1, ttl=ONE_MINUTE)
         cache.set(2, 2, ttl=ONE_MINUTE)
 
@@ -68,7 +68,7 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
         self.assertIsNotNone(cache.get(3))
 
     def test_overwriting_a_key_keeps_one_entry(self) -> None:
-        cache: ExpiringLruCache[int, str] = ExpiringLruCache(name="test", max_entries=2)
+        cache: ExpiringLruCache[int, str] = ExpiringLruCache(name="test", max_size=2)
         cache.set(1, "old", ttl=ONE_MINUTE)
         cache.set(1, "new", ttl=ONE_MINUTE)
         cache.set(2, "two", ttl=ONE_MINUTE)
@@ -79,12 +79,58 @@ class ExpiringLruCacheTestCase(unittest.TestCase):
         self.assertEqual(entry.value, "new")
         self.assertIsNotNone(cache.get(2))
 
-    def test_rejects_non_positive_max_entries(self) -> None:
+    def test_sizes_of_entries_add_up_to_at_most_max_size(self) -> None:
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=5)
+        cache.set(1, 1, ttl=ONE_MINUTE, size=2)
+        cache.set(2, 2, ttl=ONE_MINUTE, size=2)
+        cache.set(3, 3, ttl=ONE_MINUTE)
+
+        cache.set(4, 4, ttl=ONE_MINUTE, size=3)
+
+        self.assertEqual(
+            [key for key in range(1, 5) if cache.get(key) is not None],
+            [3, 4],
+        )
+
+    def test_overwriting_a_key_frees_its_old_size(self) -> None:
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=3)
+        cache.set(1, 1, ttl=ONE_MINUTE, size=3)
+        cache.set(1, 1, ttl=ONE_MINUTE, size=1)
+
+        cache.set(2, 2, ttl=ONE_MINUTE, size=2)
+
+        self.assertIsNotNone(cache.get(1))
+        self.assertIsNotNone(cache.get(2))
+
+    def test_expired_entry_frees_its_size(self) -> None:
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=3)
+        started_at = time.monotonic()
+
+        with patch("app.expiring_lru_cache.time") as mock_time:
+            mock_time.monotonic.return_value = started_at
+            cache.set(1, 1, ttl=ONE_MINUTE, size=2)
+            cache.set(2, 2, ttl=2 * ONE_MINUTE)
+
+            mock_time.monotonic.return_value = started_at + 60
+            self.assertIsNone(cache.get(1))
+            cache.set(3, 3, ttl=ONE_MINUTE, size=2)
+
+            self.assertIsNotNone(cache.get(2))
+            self.assertIsNotNone(cache.get(3))
+
+    def test_rejects_entries_larger_than_the_cache(self) -> None:
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=3)
+
+        for size in (0, 4):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                cache.set(1, 1, ttl=ONE_MINUTE, size=size)
+
+    def test_rejects_non_positive_max_size(self) -> None:
         with self.assertRaises(ValueError):
-            ExpiringLruCache[int, int](name="test", max_entries=0)
+            ExpiringLruCache[int, int](name="test", max_size=0)
 
     def test_logs_hits_and_misses_once_per_stats_interval(self) -> None:
-        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_entries=2)
+        cache: ExpiringLruCache[int, int] = ExpiringLruCache(name="test", max_size=2)
         cache.set(1, 1, ttl=ONE_MINUTE)
 
         with self.assertLogs(level="INFO") as logs:

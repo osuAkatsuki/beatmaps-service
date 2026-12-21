@@ -15,19 +15,18 @@ from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.expiring_lru_cache import ExpiringLruCache
 
-# A cached beatmapset with 5 difficulties takes about 11 KB of memory, and a
-# beatmap outside any cached set about 2 KB, so full caches take at most ~80 MB.
-MAX_CACHED_BEATMAPSETS = 4_000
-# Room for the difficulties of every cached beatmapset, at about 5 per set.
-MAX_CACHED_BEATMAPS = 5 * MAX_CACHED_BEATMAPSETS
+# Each cache holds at most this many beatmaps; a cached beatmapset counts as many
+# as it has difficulties. Measured full, both caches together take 63-95 MB,
+# however many difficulties the cached sets have.
+MAX_CACHED_BEATMAPS = 20_000
 NOT_FOUND_CACHE_TTL = timedelta(minutes=5)
 
 # The osu! API's answers by ID, where None means the osu! API answered "not found".
 cheesegull_beatmaps_cache: ExpiringLruCache[int, CheesegullBeatmap | None] = (
-    ExpiringLruCache(name="cheesegull_beatmaps", max_entries=MAX_CACHED_BEATMAPS)
+    ExpiringLruCache(name="cheesegull_beatmaps", max_size=MAX_CACHED_BEATMAPS)
 )
 cheesegull_beatmapsets_cache: ExpiringLruCache[int, CheesegullBeatmapset | None] = (
-    ExpiringLruCache(name="cheesegull_beatmapsets", max_entries=MAX_CACHED_BEATMAPSETS)
+    ExpiringLruCache(name="cheesegull_beatmapsets", max_size=MAX_CACHED_BEATMAPS)
 )
 
 
@@ -97,13 +96,18 @@ def _cache_ttl(osu_api_ranked_status: int) -> timedelta:
     return RankedStatus.from_osu_api(osu_api_ranked_status).refresh_interval()
 
 
-def _cache_beatmapset(
+def _cache_beatmapset_and_its_beatmaps(
     beatmapset_id: int,
     cheesegull_beatmapset: CheesegullBeatmapset,
     *,
     ttl: timedelta,
 ) -> None:
-    cheesegull_beatmapsets_cache.set(beatmapset_id, cheesegull_beatmapset, ttl=ttl)
+    cheesegull_beatmapsets_cache.set(
+        beatmapset_id,
+        cheesegull_beatmapset,
+        ttl=ttl,
+        size=max(1, len(cheesegull_beatmapset.ChildrenBeatmaps)),
+    )
     for cheesegull_beatmap in cheesegull_beatmapset.ChildrenBeatmaps:
         cheesegull_beatmaps_cache.set(
             cheesegull_beatmap.BeatmapID,
@@ -137,11 +141,6 @@ async def fetch_one_cheesegull_beatmap(
             cheesegull_beatmap = cheesegull_beatmap_from_osu_api_beatmap(
                 osu_api_beatmap,
             )
-            cheesegull_beatmaps_cache.set(
-                beatmap_id,
-                cheesegull_beatmap,
-                ttl=_cache_ttl(osu_api_beatmap.ranked),
-            )
         except OsuApiBackoffError:
             return None
         except Exception:
@@ -151,6 +150,12 @@ async def fetch_one_cheesegull_beatmap(
             )
             if cheesegull_beatmap is None:
                 return None
+        else:
+            cheesegull_beatmaps_cache.set(
+                beatmap_id,
+                cheesegull_beatmap,
+                ttl=_cache_ttl(osu_api_beatmap.ranked),
+            )
 
         logging.debug(
             "Serving cheesegull beatmap",
@@ -197,11 +202,6 @@ async def fetch_one_cheesegull_beatmapset(
             cheesegull_beatmapset = cheesegull_beatmapset_from_osu_api_beatmapset(
                 osu_api_beatmapset,
             )
-            _cache_beatmapset(
-                beatmapset_id,
-                cheesegull_beatmapset,
-                ttl=_cache_ttl(osu_api_beatmapset.ranked),
-            )
         except OsuApiBackoffError:
             return None
         except Exception:
@@ -211,6 +211,12 @@ async def fetch_one_cheesegull_beatmapset(
             )
             if cheesegull_beatmapset is None:
                 return None
+        else:
+            _cache_beatmapset_and_its_beatmaps(
+                beatmapset_id,
+                cheesegull_beatmapset,
+                ttl=_cache_ttl(osu_api_beatmapset.ranked),
+            )
 
         logging.debug(
             "Serving cheesegull beatmapset",
