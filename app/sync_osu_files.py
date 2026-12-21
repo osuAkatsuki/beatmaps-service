@@ -7,7 +7,6 @@ again to resume or refresh. It reads only the bucket, never the osu! API.
 """
 
 import asyncio
-import hashlib
 import logging
 import os
 import sys
@@ -21,6 +20,8 @@ from databases import Database
 from app import logger
 from app import settings
 from app.adapters import mysql
+from app.usecases.osu_files import hash_content
+from app.usecases.osu_files import osu_file_key
 
 # Beatmaps with a passed score in any scores table, with the md5 of their current version
 BEATMAPS_WITH_SCORES_QUERY = """\
@@ -34,14 +35,12 @@ OR EXISTS (SELECT 1 FROM scores_ap s WHERE s.beatmap_md5 = b.beatmap_md5 AND s.c
 PROGRESS_LOG_INTERVAL = 10_000
 
 
-def md5_hex(data: bytes) -> str:
-    return hashlib.md5(data).hexdigest()
-
-
 async def main() -> int:
     logger.configure_logging()
     out_dir = Path(os.environ["OSU_FILES_DIR"])
     concurrency = int(os.environ.get("SYNC_CONCURRENCY", "32"))
+    if concurrency < 1:
+        raise ValueError(f"SYNC_CONCURRENCY must be at least 1, got {concurrency}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     database = Database(
@@ -75,22 +74,24 @@ async def main() -> int:
         aws_access_key_id=settings.AWS_S3_ACCESS_KEY_ID,
         aws_secret_access_key=settings.AWS_S3_SECRET_ACCESS_KEY,
     ) as s3:
+        # The client is used directly rather than through app.adapters.aws_s3, which logs and
+        # returns None on any error: the sync counts failures and exits non-zero on them.
 
         async def sync(beatmap_id: int, beatmap_md5: str) -> str:
             path = out_dir / f"{beatmap_id}.osu"
-            if path.exists() and md5_hex(path.read_bytes()) == beatmap_md5:
+            if path.exists() and hash_content(path.read_bytes()) == beatmap_md5:
                 return "already_synced"
 
             try:
                 response = await s3.get_object(
                     Bucket=settings.AWS_S3_BUCKET_NAME,
-                    Key=f"/beatmaps/{beatmap_id}.osu",
+                    Key=osu_file_key(beatmap_id),
                 )
                 data = await response["Body"].read()
             except s3.exceptions.NoSuchKey:
                 return "not_in_bucket"
 
-            if md5_hex(data) != beatmap_md5:
+            if hash_content(data) != beatmap_md5:
                 return "other_version"
 
             temporary_path = path.with_suffix(".osu.tmp")
