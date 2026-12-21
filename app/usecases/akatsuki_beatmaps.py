@@ -11,6 +11,7 @@ from app.repositories import akatsuki_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmapSortBy
 from app.repositories.akatsuki_beatmaps import SortOrder
+from app.usecases import osu_files
 
 IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
 FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
@@ -88,7 +89,7 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
                 extra={"beatmap": old_beatmap.model_dump()},
             )
             await akatsuki_beatmaps.delete_by_md5(old_beatmap.beatmap_md5)
-            await aws_s3.delete_object(f"/beatmaps/{old_beatmap.beatmap_id}.osu")
+            await aws_s3.delete_object(osu_files.osu_file_key(old_beatmap.beatmap_id))
             return None
     except OsuApiBackoffError:
         return old_beatmap
