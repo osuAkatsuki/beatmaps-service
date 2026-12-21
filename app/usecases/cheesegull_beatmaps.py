@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime
+from datetime import timedelta
 
 from app.adapters import osu_mirrors
 from app.adapters.osu_api_backoff import OsuApiBackoffError
@@ -12,6 +13,22 @@ from app.common_models import CheesegullBeatmapset
 from app.common_models import CheesegullRankedStatus
 from app.common_models import GameMode
 from app.common_models import RankedStatus
+from app.expiring_lru_cache import ExpiringLruCache
+
+# A cached beatmapset with 5 difficulties takes about 11 KB of memory, and a
+# beatmap outside any cached set about 2 KB, so full caches take at most ~80 MB.
+MAX_CACHED_BEATMAPSETS = 4_000
+# Room for the difficulties of every cached beatmapset, at about 5 per set.
+MAX_CACHED_BEATMAPS = 5 * MAX_CACHED_BEATMAPSETS
+NOT_FOUND_CACHE_TTL = timedelta(minutes=5)
+
+# The osu! API's answers by ID, where None means the osu! API answered "not found".
+cheesegull_beatmaps_cache: ExpiringLruCache[int, CheesegullBeatmap | None] = (
+    ExpiringLruCache(name="cheesegull_beatmaps", max_entries=MAX_CACHED_BEATMAPS)
+)
+cheesegull_beatmapsets_cache: ExpiringLruCache[int, CheesegullBeatmapset | None] = (
+    ExpiringLruCache(name="cheesegull_beatmapsets", max_entries=MAX_CACHED_BEATMAPSETS)
+)
 
 
 def cheesegull_beatmap_from_osu_api_beatmap(
@@ -76,22 +93,54 @@ def get_osu_api_v2_search_ranked_status(
     return search_ranked_status
 
 
+def _cache_ttl(osu_api_ranked_status: int) -> timedelta:
+    return RankedStatus.from_osu_api(osu_api_ranked_status).refresh_interval()
+
+
+def _cache_beatmapset(
+    beatmapset_id: int,
+    cheesegull_beatmapset: CheesegullBeatmapset,
+    *,
+    ttl: timedelta,
+) -> None:
+    cheesegull_beatmapsets_cache.set(beatmapset_id, cheesegull_beatmapset, ttl=ttl)
+    for cheesegull_beatmap in cheesegull_beatmapset.ChildrenBeatmaps:
+        cheesegull_beatmaps_cache.set(
+            cheesegull_beatmap.BeatmapID,
+            cheesegull_beatmap,
+            ttl=ttl,
+        )
+
+
 async def fetch_one_cheesegull_beatmap(
     beatmap_id: int,
     *,
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmap | None:
+    cached = cheesegull_beatmaps_cache.get(beatmap_id)
+    if cached is not None:
+        return cached.value
+
+    cheesegull_beatmap: CheesegullBeatmap | None
     try:
         try:
             osu_api_beatmap = await osu_api_v2.get_beatmap(beatmap_id)
             if osu_api_beatmap is None:
+                cheesegull_beatmaps_cache.set(
+                    beatmap_id,
+                    None,
+                    ttl=NOT_FOUND_CACHE_TTL,
+                )
                 return None
 
-            cheesegull_beatmap: CheesegullBeatmap | None = (
-                cheesegull_beatmap_from_osu_api_beatmap(
-                    osu_api_beatmap,
-                )
+            cheesegull_beatmap = cheesegull_beatmap_from_osu_api_beatmap(
+                osu_api_beatmap,
+            )
+            cheesegull_beatmaps_cache.set(
+                beatmap_id,
+                cheesegull_beatmap,
+                ttl=_cache_ttl(osu_api_beatmap.ranked),
             )
         except OsuApiBackoffError:
             return None
@@ -130,15 +179,28 @@ async def fetch_one_cheesegull_beatmapset(
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmapset | None:
+    cached = cheesegull_beatmapsets_cache.get(beatmapset_id)
+    if cached is not None:
+        return cached.value
+
+    cheesegull_beatmapset: CheesegullBeatmapset | None
     try:
         try:
             osu_api_beatmapset = await osu_api_v2.get_beatmapset(beatmapset_id)
             if osu_api_beatmapset is None:
-                return None
-            cheesegull_beatmapset: CheesegullBeatmapset | None = (
-                cheesegull_beatmapset_from_osu_api_beatmapset(
-                    osu_api_beatmapset,
+                cheesegull_beatmapsets_cache.set(
+                    beatmapset_id,
+                    None,
+                    ttl=NOT_FOUND_CACHE_TTL,
                 )
+                return None
+            cheesegull_beatmapset = cheesegull_beatmapset_from_osu_api_beatmapset(
+                osu_api_beatmapset,
+            )
+            _cache_beatmapset(
+                beatmapset_id,
+                cheesegull_beatmapset,
+                ttl=_cache_ttl(osu_api_beatmapset.ranked),
             )
         except OsuApiBackoffError:
             return None

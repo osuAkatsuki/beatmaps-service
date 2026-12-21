@@ -1,5 +1,8 @@
 import os
+import time
 import unittest
+from datetime import timedelta
+from typing import Any
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
@@ -25,10 +28,173 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app.adapters.osu_api_backoff import OsuApiBackoffError
+from app.adapters.osu_api_v2.models import BeatmapExtended
+from app.adapters.osu_api_v2.models import BeatmapsetExtended
+from app.common_models import CheesegullBeatmap
+from app.common_models import CheesegullBeatmapset
+from app.expiring_lru_cache import ExpiringLruCache
 from app.usecases import cheesegull_beatmaps
+
+OSU_API_RANKED = 1
+
+
+def osu_api_beatmap_data(
+    beatmap_id: int,
+    *,
+    beatmapset_id: int,
+    ranked: int,
+) -> dict[str, Any]:
+    return {
+        "beatmapset_id": beatmapset_id,
+        "difficulty_rating": 5.5,
+        "id": beatmap_id,
+        "mode": "osu",
+        "status": "ranked",
+        "total_length": 120,
+        "user_id": 2,
+        "version": f"Difficulty {beatmap_id}",
+        "checksum": f"{beatmap_id:032x}",
+        "max_combo": 1000,
+        "bpm": 180.0,
+        "accuracy": 8.0,
+        "ar": 9.0,
+        "convert": False,
+        "count_circles": 500,
+        "count_sliders": 200,
+        "count_spinners": 1,
+        "cs": 4.0,
+        "deleted_at": None,
+        "drain": 6.0,
+        "hit_length": 110,
+        "is_scoreable": True,
+        "last_updated": "2024-01-01T00:00:00Z",
+        "mode_int": 0,
+        "passcount": 10,
+        "playcount": 100,
+        "ranked": ranked,
+        "url": f"https://osu.ppy.sh/beatmaps/{beatmap_id}",
+    }
+
+
+def osu_api_beatmapset_data(
+    beatmapset_id: int,
+    *,
+    beatmap_ids: list[int],
+    ranked: int,
+) -> dict[str, Any]:
+    cover_url = "https://assets.ppy.sh/beatmaps/1/covers/cover.jpg"
+    return {
+        "artist": "Artist",
+        "artist_unicode": "Artist",
+        "covers": {
+            "cover": cover_url,
+            "cover@2x": cover_url,
+            "card": cover_url,
+            "card@2x": cover_url,
+            "list": cover_url,
+            "list@2x": cover_url,
+            "slimcover": cover_url,
+            "slimcover@2x": cover_url,
+        },
+        "creator": "Mapper",
+        "favourite_count": 50,
+        "hype": None,
+        "id": beatmapset_id,
+        "nsfw": False,
+        "offset": 0,
+        "play_count": 1000,
+        "preview_url": "//b.ppy.sh/preview/1.mp3",
+        "source": "",
+        "spotlight": False,
+        "status": "ranked",
+        "title": "Title",
+        "title_unicode": "Title",
+        "user_id": 2,
+        "video": False,
+        "bpm": 180.0,
+        "can_be_hyped": False,
+        "deleted_at": None,
+        "discussion_enabled": True,
+        "discussion_locked": False,
+        "is_scoreable": True,
+        "last_updated": "2024-01-01T00:00:00Z",
+        "legacy_thread_url": None,
+        "nominations_summary": {
+            "current": 2,
+            "required_meta": {"main_ruleset": 2, "non_main_ruleset": 1},
+        },
+        "ranked": ranked,
+        "ranked_date": "2024-01-02T00:00:00Z",
+        "storyboard": False,
+        "submitted_date": "2023-12-01T00:00:00Z",
+        "tags": "some tags",
+        "availability": {"download_disabled": False, "more_information": None},
+        "beatmaps": [
+            osu_api_beatmap_data(
+                beatmap_id,
+                beatmapset_id=beatmapset_id,
+                ranked=ranked,
+            )
+            for beatmap_id in beatmap_ids
+        ],
+        "pack_tags": [],
+        "track_id": None,
+    }
+
+
+def osu_api_beatmap(
+    beatmap_id: int,
+    *,
+    beatmapset_id: int = 1,
+    ranked: int = OSU_API_RANKED,
+) -> BeatmapExtended:
+    return BeatmapExtended.model_validate(
+        osu_api_beatmap_data(beatmap_id, beatmapset_id=beatmapset_id, ranked=ranked),
+    )
+
+
+def osu_api_beatmapset(
+    beatmapset_id: int,
+    *,
+    beatmap_ids: list[int],
+    ranked: int = OSU_API_RANKED,
+) -> BeatmapsetExtended:
+    return BeatmapsetExtended.model_validate(
+        osu_api_beatmapset_data(
+            beatmapset_id,
+            beatmap_ids=beatmap_ids,
+            ranked=ranked,
+        ),
+    )
+
+
+async def fetch_beatmap(beatmap_id: int) -> CheesegullBeatmap | None:
+    return await cheesegull_beatmaps.fetch_one_cheesegull_beatmap(
+        beatmap_id,
+        client_ip_address=None,
+        client_user_agent=None,
+    )
+
+
+async def fetch_beatmapset(beatmapset_id: int) -> CheesegullBeatmapset | None:
+    return await cheesegull_beatmaps.fetch_one_cheesegull_beatmapset(
+        beatmapset_id,
+        client_ip_address=None,
+        client_user_agent=None,
+    )
 
 
 class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        for cache_name in ("cheesegull_beatmaps_cache", "cheesegull_beatmapsets_cache"):
+            cache_patch = patch.object(
+                cheesegull_beatmaps,
+                cache_name,
+                ExpiringLruCache(name=cache_name, max_entries=100),
+            )
+            cache_patch.start()
+            self.addCleanup(cache_patch.stop)
+
     async def test_beatmap_backoff_does_not_fallback_to_mirrors(self) -> None:
         with (
             patch.object(
@@ -72,6 +238,257 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(result)
         mirror_fetch.assert_not_awaited()
+
+    async def test_repeat_beatmap_lookup_makes_no_second_osu_api_call(self) -> None:
+        with patch.object(
+            cheesegull_beatmaps.osu_api_v2,
+            "get_beatmap",
+            AsyncMock(return_value=osu_api_beatmap(10)),
+        ) as get_beatmap:
+            first = await fetch_beatmap(10)
+            second = await fetch_beatmap(10)
+
+        self.assertIsNotNone(first)
+        self.assertEqual(first, second)
+        get_beatmap.assert_awaited_once_with(10)
+
+    async def test_repeat_beatmapset_lookup_makes_no_second_osu_api_call(self) -> None:
+        with patch.object(
+            cheesegull_beatmaps.osu_api_v2,
+            "get_beatmapset",
+            AsyncMock(return_value=osu_api_beatmapset(1, beatmap_ids=[10, 11])),
+        ) as get_beatmapset:
+            first = await fetch_beatmapset(1)
+            second = await fetch_beatmapset(1)
+
+        self.assertIsNotNone(first)
+        self.assertEqual(first, second)
+        get_beatmapset.assert_awaited_once_with(1)
+
+    async def test_beatmapset_fetch_fills_its_beatmaps(self) -> None:
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(return_value=osu_api_beatmapset(1, beatmap_ids=[10, 11])),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(return_value=osu_api_beatmap(11)),
+            ) as get_beatmap,
+        ):
+            beatmapset = await fetch_beatmapset(1)
+            beatmaps = [await fetch_beatmap(10), await fetch_beatmap(11)]
+
+        assert beatmapset is not None
+        self.assertEqual(beatmaps, beatmapset.ChildrenBeatmaps)
+        get_beatmap.assert_not_awaited()
+
+    async def test_entries_expire_by_ranked_status(self) -> None:
+        ttl_by_osu_api_status = {
+            -2: timedelta(minutes=10),  # graveyard
+            -1: timedelta(minutes=10),  # wip
+            0: timedelta(minutes=10),  # pending
+            1: timedelta(days=1),  # ranked
+            2: timedelta(days=1),  # approved
+            3: timedelta(minutes=5),  # qualified
+            4: timedelta(days=1),  # loved
+        }
+        for osu_api_status, ttl in ttl_by_osu_api_status.items():
+            with self.subTest(osu_api_status=osu_api_status):
+                beatmapset_id = 100 + osu_api_status
+                beatmap_id = 1000 + osu_api_status
+                started_at = time.monotonic()
+                with (
+                    patch("app.expiring_lru_cache.time") as mock_time,
+                    patch.object(
+                        cheesegull_beatmaps.osu_api_v2,
+                        "get_beatmapset",
+                        AsyncMock(
+                            return_value=osu_api_beatmapset(
+                                beatmapset_id,
+                                beatmap_ids=[beatmap_id],
+                                ranked=osu_api_status,
+                            ),
+                        ),
+                    ) as get_beatmapset,
+                    patch.object(
+                        cheesegull_beatmaps.osu_api_v2,
+                        "get_beatmap",
+                        AsyncMock(
+                            return_value=osu_api_beatmap(
+                                beatmap_id,
+                                beatmapset_id=beatmapset_id,
+                                ranked=osu_api_status,
+                            ),
+                        ),
+                    ) as get_beatmap,
+                ):
+                    mock_time.monotonic.return_value = started_at
+                    await fetch_beatmapset(beatmapset_id)
+
+                    mock_time.monotonic.return_value = (
+                        started_at + ttl.total_seconds() - 1
+                    )
+                    await fetch_beatmapset(beatmapset_id)
+                    await fetch_beatmap(beatmap_id)
+                    self.assertEqual(get_beatmapset.await_count, 1)
+                    get_beatmap.assert_not_awaited()
+
+                    mock_time.monotonic.return_value = started_at + ttl.total_seconds()
+                    await fetch_beatmapset(beatmapset_id)
+                    await fetch_beatmap(beatmap_id)
+                    self.assertEqual(get_beatmapset.await_count, 2)
+                    # The set's refetch also refreshed its beatmap.
+                    get_beatmap.assert_not_awaited()
+
+                    mock_time.monotonic.return_value = (
+                        started_at + 2 * ttl.total_seconds()
+                    )
+                    await fetch_beatmap(beatmap_id)
+                    get_beatmap.assert_awaited_once()
+
+    async def test_beatmap_expires_by_its_own_ranked_status(self) -> None:
+        started_at = time.monotonic()
+        qualified_beatmap = osu_api_beatmap(10, ranked=3)
+
+        with (
+            patch("app.expiring_lru_cache.time") as mock_time,
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(return_value=qualified_beatmap),
+            ) as get_beatmap,
+        ):
+            mock_time.monotonic.return_value = started_at
+            await fetch_beatmap(10)
+
+            mock_time.monotonic.return_value = started_at + 5 * 60 - 1
+            await fetch_beatmap(10)
+            get_beatmap.assert_awaited_once()
+
+            mock_time.monotonic.return_value = started_at + 5 * 60
+            await fetch_beatmap(10)
+            self.assertEqual(get_beatmap.await_count, 2)
+
+    async def test_not_found_is_cached_for_five_minutes(self) -> None:
+        started_at = time.monotonic()
+
+        with (
+            patch("app.expiring_lru_cache.time") as mock_time,
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(return_value=None),
+            ) as get_beatmap,
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(return_value=None),
+            ) as get_beatmapset,
+        ):
+            mock_time.monotonic.return_value = started_at
+            self.assertIsNone(await fetch_beatmap(10))
+            self.assertIsNone(await fetch_beatmapset(1))
+
+            mock_time.monotonic.return_value = started_at + 5 * 60 - 1
+            self.assertIsNone(await fetch_beatmap(10))
+            self.assertIsNone(await fetch_beatmapset(1))
+            get_beatmap.assert_awaited_once()
+            get_beatmapset.assert_awaited_once()
+
+            mock_time.monotonic.return_value = started_at + 5 * 60
+            self.assertIsNone(await fetch_beatmap(10))
+            self.assertIsNone(await fetch_beatmapset(1))
+            self.assertEqual(get_beatmap.await_count, 2)
+            self.assertEqual(get_beatmapset.await_count, 2)
+
+    async def test_backoff_is_not_cached(self) -> None:
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(side_effect=[OsuApiBackoffError, osu_api_beatmap(10)]),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(
+                    side_effect=[
+                        OsuApiBackoffError,
+                        osu_api_beatmapset(1, beatmap_ids=[10]),
+                    ],
+                ),
+            ),
+        ):
+            self.assertIsNone(await fetch_beatmap(10))
+            self.assertIsNone(await fetch_beatmapset(1))
+
+            self.assertIsNotNone(await fetch_beatmap(10))
+            self.assertIsNotNone(await fetch_beatmapset(1))
+
+    async def test_osu_api_failure_is_not_cached(self) -> None:
+        osu_api_answer = osu_api_beatmapset(1, beatmap_ids=[10])
+        mirror_answer = (
+            cheesegull_beatmaps.cheesegull_beatmapset_from_osu_api_beatmapset(
+                osu_api_beatmapset(1, beatmap_ids=[10, 11]),
+            )
+        )
+
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(side_effect=[RuntimeError, RuntimeError, osu_api_answer]),
+            ) as get_beatmapset,
+            patch.object(
+                cheesegull_beatmaps.osu_mirrors,
+                "fetch_one_cheesegull_beatmapset",
+                AsyncMock(side_effect=[None, mirror_answer]),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(return_value=osu_api_beatmap(11)),
+            ) as get_beatmap,
+        ):
+            self.assertIsNone(await fetch_beatmapset(1))
+            self.assertEqual(await fetch_beatmapset(1), mirror_answer)
+            # The mirror's answer did not fill the beatmaps either.
+            await fetch_beatmap(11)
+            get_beatmap.assert_awaited_once()
+
+            beatmapset = await fetch_beatmapset(1)
+
+        assert beatmapset is not None
+        self.assertEqual(
+            [beatmap.BeatmapID for beatmap in beatmapset.ChildrenBeatmaps],
+            [10],
+        )
+        self.assertEqual(get_beatmapset.await_count, 3)
+
+    async def test_beatmap_osu_api_failure_is_not_cached(self) -> None:
+        mirror_answer = cheesegull_beatmaps.cheesegull_beatmap_from_osu_api_beatmap(
+            osu_api_beatmap(10),
+        )
+
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(side_effect=[RuntimeError, osu_api_beatmap(10)]),
+            ) as get_beatmap,
+            patch.object(
+                cheesegull_beatmaps.osu_mirrors,
+                "fetch_one_cheesegull_beatmap",
+                AsyncMock(return_value=mirror_answer),
+            ),
+        ):
+            self.assertEqual(await fetch_beatmap(10), mirror_answer)
+            self.assertIsNotNone(await fetch_beatmap(10))
+
+        self.assertEqual(get_beatmap.await_count, 2)
 
 
 if __name__ == "__main__":
