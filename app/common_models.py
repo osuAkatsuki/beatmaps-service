@@ -1,4 +1,5 @@
 from datetime import datetime
+from datetime import timedelta
 from enum import IntEnum
 
 from pydantic import BaseModel
@@ -12,6 +13,24 @@ class RankedStatus(IntEnum):
     APPROVED = 3
     QUALIFIED = 4
     LOVED = 5
+
+    def refresh_interval(self) -> timedelta:
+        """How long data fetched from osu! for a beatmap with this status
+        is used before it is fetched again."""
+        match self:
+            case RankedStatus.QUALIFIED:
+                return timedelta(minutes=5)
+            case RankedStatus.PENDING:
+                return timedelta(minutes=10)
+            case RankedStatus.LOVED:
+                # loved maps can *technically* be updated
+                return timedelta(days=1)
+            case RankedStatus.RANKED | RankedStatus.APPROVED:
+                # in very rare cases, the osu! team has updated ranked/appvoed maps
+                # this is usually done to remove things like inappropriate content
+                return timedelta(days=1)
+            case _:
+                raise NotImplementedError(f"Unknown ranked status: {self}")
 
     def osu_api(self) -> int | None:
         return {
