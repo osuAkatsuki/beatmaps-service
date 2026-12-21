@@ -147,9 +147,8 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
 
     new_beatmap = await akatsuki_beatmaps.create_or_replace(new_beatmap)
 
-    # invalidate any cached .osu data in s3
-    await aws_s3.delete_object(f"/beatmaps/{new_beatmap.beatmap_id}.osu")
-
+    # A cached .osu file stays valid until its MD5 stops matching the beatmap's,
+    # which osu_files checks when serving it.
     return new_beatmap
 
 
