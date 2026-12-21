@@ -404,6 +404,37 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
                     await fetch_beatmap(beatmap_id)
                     get_beatmap.assert_awaited_once()
 
+    async def test_beatmapset_expires_by_its_shortest_lived_status(self) -> None:
+        started_at = time.monotonic()
+        osu_api_loved = 4
+        osu_api_graveyard = -2
+        loved_set = osu_api_beatmapset(1, beatmap_ids=[10, 11], ranked=osu_api_loved)
+        assert loved_set.beatmaps is not None
+        loved_set.beatmaps[1].ranked = osu_api_graveyard
+
+        with (
+            patch("app.expiring_lru_cache.time") as mock_time,
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(return_value=loved_set),
+            ) as get_beatmapset,
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(return_value=osu_api_beatmap(11, ranked=osu_api_graveyard)),
+            ) as get_beatmap,
+        ):
+            mock_time.monotonic.return_value = started_at
+            await fetch_beatmapset(1)
+
+            mock_time.monotonic.return_value = started_at + 10 * 60
+            await fetch_beatmap(11)
+            await fetch_beatmapset(1)
+
+        get_beatmap.assert_awaited_once_with(11)
+        self.assertEqual(get_beatmapset.await_count, 2)
+
     async def test_beatmap_fetched_alone_expires_by_its_ranked_status(self) -> None:
         for osu_api_status, ttl in TTL_BY_OSU_API_STATUS.items():
             with self.subTest(osu_api_status=osu_api_status):

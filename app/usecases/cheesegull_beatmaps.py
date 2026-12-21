@@ -96,6 +96,16 @@ def _cache_ttl(osu_api_ranked_status: int) -> timedelta:
     return RankedStatus.from_osu_api(osu_api_ranked_status).refresh_interval()
 
 
+def _beatmapset_cache_ttl(osu_api_beatmapset: BeatmapsetExtended) -> timedelta:
+    """The shortest TTL of the set's status and its beatmaps' statuses, which can
+    differ (e.g. difficulties left out of a loved set), since the set's entry and
+    its beatmaps' entries expire together."""
+    osu_api_ranked_statuses = [osu_api_beatmapset.ranked] + [
+        osu_api_beatmap.ranked for osu_api_beatmap in osu_api_beatmapset.beatmaps or []
+    ]
+    return min(_cache_ttl(status) for status in osu_api_ranked_statuses)
+
+
 def _cache_beatmapset_and_its_beatmaps(
     beatmapset_id: int,
     cheesegull_beatmapset: CheesegullBeatmapset,
@@ -227,7 +237,7 @@ async def fetch_one_cheesegull_beatmapset(
             _cache_beatmapset_and_its_beatmaps(
                 beatmapset_id,
                 cheesegull_beatmapset,
-                ttl=_cache_ttl(osu_api_beatmapset.ranked),
+                ttl=_beatmapset_cache_ttl(osu_api_beatmapset),
             )
 
         logging.debug(
