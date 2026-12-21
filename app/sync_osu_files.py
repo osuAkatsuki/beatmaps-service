@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import aiobotocore.session
+from aiobotocore.config import AioConfig
 from databases import Database
 
 from app import logger
@@ -73,6 +74,7 @@ async def main() -> int:
         endpoint_url=settings.AWS_S3_ENDPOINT_URL,
         aws_access_key_id=settings.AWS_S3_ACCESS_KEY_ID,
         aws_secret_access_key=settings.AWS_S3_SECRET_ACCESS_KEY,
+        config=AioConfig(max_pool_connections=concurrency),
     ) as s3:
         # The client is used directly rather than through app.adapters.aws_s3, which logs and
         # returns None on any error: the sync counts failures and exits non-zero on them.
