@@ -27,6 +27,7 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app import state
+from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
@@ -52,6 +53,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.saved: AkatsukiBeatmap | None = None
         self.osu_status = PENDING
         self.osu_version = NEW_VERSION
+        self.osu_mode = GameMode.OSU
         self.while_waiting_for_osu = Mock()
 
         async def fetch_from_osu(
@@ -63,6 +65,8 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 return None
             beatmap = make_osu_api_beatmap(self.osu_version)
             beatmap.approved = OSU_API_STATUSES[self.osu_status]
+            beatmap.mode = self.osu_mode
+            beatmap.diff_size = 7.0
             return beatmap
 
         async def fetch_saved(beatmap_id: int) -> AkatsukiBeatmap | None:
@@ -132,6 +136,15 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         await akatsuki_beatmaps.fetch_one_by_id(1)
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
+
+    async def test_only_mania_maps_have_a_key_count(self) -> None:
+        for mode, key_count in ((GameMode.MANIA, 7), (GameMode.OSU, None)):
+            with self.subTest(mode):
+                self.osu_mode = mode
+                self.save_old_version(RANKED, frozen=True)
+                await akatsuki_beatmaps.fetch_one_by_id(1)
+                assert self.saved is not None
+                self.assertEqual(self.saved.key_count, key_count)
 
     async def test_a_status_given_while_waiting_for_osu_is_kept(self) -> None:
         self.save_old_version(PENDING, frozen=False)

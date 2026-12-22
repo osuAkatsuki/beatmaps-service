@@ -69,6 +69,12 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
         count_spinners=osu_api_beatmap.count_spinner,
         bancho_creator_id=osu_api_beatmap.creator_id,
         bancho_creator_name=osu_api_beatmap.creator,
+        # The circle size of a mania map is its number of keys.
+        key_count=(
+            round(osu_api_beatmap.diff_size)
+            if osu_api_beatmap.mode is GameMode.MANIA
+            else None
+        ),
     )
     return akatsuki_beatmap
 
