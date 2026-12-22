@@ -61,7 +61,6 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
         bpm=round(osu_api_beatmap.bpm) if osu_api_beatmap.bpm is not None else 0,
         file_name=filename,
         ranked_status_freezed=frozen,
-        rankedby=None,
         rating=10.0,
         bancho_ranked_status=bancho_ranked_status,
         count_circles=osu_api_beatmap.count_normal,
@@ -116,14 +115,12 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
         new_beatmap.playcount = old_beatmap.playcount
         new_beatmap.passcount = old_beatmap.passcount
         new_beatmap.rating = old_beatmap.rating
-        new_beatmap.rankedby = old_beatmap.rankedby
 
     if old_beatmap.ranked_status_freezed:
         # if the previous version is status frozen
         # we should force the old status on the new version
         new_beatmap.ranked = old_beatmap.ranked
         new_beatmap.ranked_status_freezed = True
-        new_beatmap.rankedby = old_beatmap.rankedby
     elif old_beatmap.ranked != new_beatmap.ranked:
         if new_beatmap.ranked is RankedStatus.PENDING and old_beatmap.ranked in {
             RankedStatus.RANKED,
@@ -236,7 +233,6 @@ async def fetch_many(
     mode: list[GameMode] | None = None,
     bancho_creator_id: int | None = None,
     bancho_creator_name: str | None = None,
-    rankedby: int | None = None,
 ) -> list[AkatsukiBeatmap]:
     return await akatsuki_beatmaps.fetch_many(
         only_custom_ranked=only_custom_ranked,
@@ -248,5 +244,4 @@ async def fetch_many(
         mode=mode,
         bancho_creator_id=bancho_creator_id,
         bancho_creator_name=bancho_creator_name,
-        rankedby=rankedby,
     )
