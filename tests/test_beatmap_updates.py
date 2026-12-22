@@ -1,0 +1,181 @@
+import contextlib
+import os
+import unittest
+from collections.abc import AsyncIterator
+from unittest.mock import Mock
+from unittest.mock import patch
+
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("APP_HOST", "127.0.0.1")
+os.environ.setdefault("APP_PORT", "8081")
+os.environ.setdefault("CODE_HOTRELOAD", "false")
+os.environ.setdefault("OSU_API_V2_CLIENT_ID", "test")
+os.environ.setdefault("OSU_API_V2_CLIENT_SECRET", "test")
+os.environ.setdefault("OSU_API_V1_API_KEYS_POOL", "test")
+os.environ.setdefault("DB_USER", "test")
+os.environ.setdefault("DB_PASS", "test")
+os.environ.setdefault("DB_HOST", "127.0.0.1")
+os.environ.setdefault("DB_PORT", "3306")
+os.environ.setdefault("DB_NAME", "test")
+os.environ.setdefault("AWS_S3_ENDPOINT_URL", "test")
+os.environ.setdefault("AWS_S3_REGION_NAME", "test")
+os.environ.setdefault("AWS_S3_BUCKET_NAME", "test")
+os.environ.setdefault("AWS_S3_ACCESS_KEY_ID", "test")
+os.environ.setdefault("AWS_S3_SECRET_ACCESS_KEY", "test")
+os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
+os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
+os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
+
+from app import state
+from app.common_models import RankedStatus
+from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
+from app.usecases import akatsuki_beatmaps
+from tests.test_osu_file_cache import make_cached_beatmap
+from tests.test_osu_file_cache import make_osu_api_beatmap
+
+OLD_VERSION = "a" * 32
+NEW_VERSION = "b" * 32
+
+PENDING = RankedStatus.PENDING
+RANKED = RankedStatus.RANKED
+APPROVED = RankedStatus.APPROVED
+QUALIFIED = RankedStatus.QUALIFIED
+LOVED = RankedStatus.LOVED
+
+OSU_API_STATUSES = {PENDING: 0, RANKED: 1, APPROVED: 2, QUALIFIED: 3, LOVED: 4}
+
+
+class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
+    """The database has one beatmap, or none, and osu! has its newest version."""
+
+    def setUp(self) -> None:
+        self.saved: AkatsukiBeatmap | None = None
+        self.osu_status = PENDING
+        self.osu_version = NEW_VERSION
+        self.while_waiting_for_osu = Mock()
+
+        async def fetch_from_osu(
+            beatmap_id: int | None = None,
+            beatmap_md5: str | None = None,
+        ) -> object:
+            self.while_waiting_for_osu()
+            if beatmap_md5 not in (None, self.osu_version):
+                return None
+            beatmap = make_osu_api_beatmap(self.osu_version)
+            beatmap.approved = OSU_API_STATUSES[self.osu_status]
+            return beatmap
+
+        async def fetch_saved(beatmap_id: int) -> AkatsukiBeatmap | None:
+            return self.saved.model_copy() if self.saved else None
+
+        async def fetch_saved_version(beatmap_md5: str) -> AkatsukiBeatmap | None:
+            if self.saved is None or self.saved.beatmap_md5 != beatmap_md5:
+                return None
+            return self.saved.model_copy()
+
+        async def save(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
+            self.saved = beatmap
+            return beatmap
+
+        @contextlib.asynccontextmanager
+        async def transaction() -> AsyncIterator[None]:
+            yield
+
+        repository = akatsuki_beatmaps.akatsuki_beatmaps
+        for target, name, replacement in (
+            (akatsuki_beatmaps.osu_api_v1, "fetch_one_beatmap", fetch_from_osu),
+            (repository, "fetch_one_by_id", fetch_saved),
+            (repository, "fetch_one_by_id_and_lock", fetch_saved),
+            (repository, "fetch_one_by_md5", fetch_saved_version),
+            (repository, "create_or_replace", save),
+            (repository, "update", save),
+            (akatsuki_beatmaps.discord_webhooks, "schedule_hook", Mock()),
+        ):
+            patcher = patch.object(target, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(
+            state,
+            "database",
+            Mock(transaction=transaction),
+            create=True,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def save_old_version(self, status: RankedStatus, *, frozen: bool) -> None:
+        self.saved = make_cached_beatmap(OLD_VERSION)
+        self.saved.ranked = status
+        self.saved.ranked_status_freezed = frozen
+        self.saved.playcount = 500
+
+    async def test_an_updated_beatmap_keeps_its_status_however_it_is_looked_up(
+        self,
+    ) -> None:
+        for name, look_up in (
+            ("id", lambda: akatsuki_beatmaps.fetch_one_by_id(1)),
+            ("old md5", lambda: akatsuki_beatmaps.fetch_one_by_md5(OLD_VERSION)),
+            ("new md5", lambda: akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION)),
+        ):
+            with self.subTest(name):
+                self.save_old_version(RANKED, frozen=True)
+                found = await look_up()
+                assert found is not None and self.saved is not None
+                self.assertEqual(found.beatmap_md5, NEW_VERSION)
+                self.assertEqual(self.saved.ranked, RANKED)
+                self.assertTrue(self.saved.ranked_status_freezed)
+                self.assertEqual(self.saved.playcount, 0)
+
+    async def test_an_unchanged_beatmap_keeps_its_plays(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        self.osu_version = OLD_VERSION
+        await akatsuki_beatmaps.fetch_one_by_id(1)
+        assert self.saved is not None
+        self.assertEqual(self.saved.playcount, 500)
+
+    async def test_a_status_given_while_waiting_for_osu_is_kept(self) -> None:
+        self.save_old_version(PENDING, frozen=False)
+        self.while_waiting_for_osu = Mock(
+            side_effect=lambda: self.save_old_version(LOVED, frozen=True),
+        )
+        await akatsuki_beatmaps.fetch_one_by_id(1)
+        assert self.saved is not None
+        self.assertEqual(self.saved.ranked, LOVED)
+
+    async def test_a_new_beatmap_gets_the_status_from_osu(self) -> None:
+        self.osu_status = LOVED
+        await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION)
+        assert self.saved is not None
+        self.assertEqual(self.saved.ranked, LOVED)
+
+    async def test_the_higher_status_wins(self) -> None:
+        for ours, frozen, osus, expected in (
+            # Unranked here, on purpose or not
+            (PENDING, True, RANKED, RANKED),
+            (PENDING, True, APPROVED, APPROVED),
+            (PENDING, True, LOVED, LOVED),
+            (PENDING, True, QUALIFIED, PENDING),
+            (PENDING, False, RANKED, RANKED),
+            (PENDING, False, QUALIFIED, QUALIFIED),
+            # Loved here
+            (LOVED, True, RANKED, RANKED),
+            (LOVED, True, APPROVED, APPROVED),
+            (LOVED, True, PENDING, LOVED),
+            (LOVED, True, QUALIFIED, LOVED),
+            (LOVED, False, PENDING, LOVED),
+            # Ranked here
+            (RANKED, True, LOVED, RANKED),
+            (RANKED, True, PENDING, RANKED),
+            (RANKED, True, APPROVED, RANKED),
+            (RANKED, False, PENDING, RANKED),
+            (APPROVED, True, RANKED, APPROVED),
+            # Qualified on osu! until now
+            (QUALIFIED, False, RANKED, RANKED),
+            (QUALIFIED, False, PENDING, PENDING),
+        ):
+            with self.subTest(ours=ours.name, frozen=frozen, osus=osus.name):
+                self.save_old_version(ours, frozen=frozen)
+                self.osu_status = osus
+                await akatsuki_beatmaps.fetch_one_by_id(1)
+                assert self.saved is not None
+                self.assertEqual(self.saved.ranked, expected)

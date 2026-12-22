@@ -108,9 +108,9 @@ class RefreshKeepsCachedOsuFileTestCase(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(return_value=make_osu_api_beatmap(file_md5)),
             ),
             patch.object(
-                akatsuki_beatmaps.akatsuki_beatmaps,
-                "create_or_replace",
-                AsyncMock(side_effect=lambda beatmap: beatmap),
+                akatsuki_beatmaps,
+                "_save_from_osu_api",
+                AsyncMock(return_value=make_cached_beatmap(file_md5)),
             ),
             patch.object(
                 akatsuki_beatmaps.aws_s3,
