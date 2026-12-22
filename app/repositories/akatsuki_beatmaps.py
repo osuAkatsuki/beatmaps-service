@@ -38,7 +38,6 @@ class AkatsukiBeatmap(BaseModel):
     ranked_status_freezed: bool
     playcount: int
     passcount: int
-    rankedby: int | None
     rating: float
     bancho_ranked_status: RankedStatus | None
     count_circles: int | None
@@ -83,7 +82,6 @@ def _parse_akatsuki_beatmap_record(rec: Record) -> AkatsukiBeatmap:
         ranked_status_freezed=rec["ranked_status_freezed"],
         playcount=rec["playcount"],
         passcount=rec["passcount"],
-        rankedby=rec["rankedby"],
         rating=rec["rating"],
         bancho_ranked_status=rec["bancho_ranked_status"],
         count_circles=rec["count_circles"],
@@ -159,7 +157,6 @@ async def fetch_many(
     mode: list[GameMode] | None = None,
     bancho_creator_id: int | None = None,
     bancho_creator_name: str | None = None,
-    rankedby: int | None = None,
 ) -> list[AkatsukiBeatmap]:
     conditions: list[str] = []
     values: dict[str, object] = {"offset": offset, "limit": limit}
@@ -198,10 +195,6 @@ async def fetch_many(
         conditions.append("bancho_creator_name = :bancho_creator_name")
         values["bancho_creator_name"] = bancho_creator_name
 
-    if rankedby is not None:
-        conditions.append("rankedby = :rankedby")
-        values["rankedby"] = rankedby
-
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     sort_column = SORT_COLUMNS[sort_by]
     sort_direction = SORT_ORDERS[sort_order]
@@ -220,14 +213,14 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
         REPLACE INTO beatmaps (
             beatmap_id, beatmapset_id, beatmap_md5, song_name, file_name,
             ar, od, mode, max_combo, hit_length, bpm, ranked, latest_update,
-            ranked_status_freezed, playcount, passcount, rankedby, rating,
+            ranked_status_freezed, playcount, passcount, rating,
             bancho_ranked_status, count_circles, count_spinners, count_sliders,
             bancho_creator_id, bancho_creator_name
         )
         VALUES (
             :beatmap_id, :beatmapset_id, :beatmap_md5, :song_name, :file_name,
             :ar, :od, :mode, :max_combo, :hit_length, :bpm, :ranked, :latest_update,
-            :ranked_status_freezed, :playcount, :passcount, :rankedby, :rating,
+            :ranked_status_freezed, :playcount, :passcount, :rating,
             :bancho_ranked_status, :count_circles, :count_spinners, :count_sliders,
             :bancho_creator_id, :bancho_creator_name
         )
@@ -251,7 +244,6 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
             "ranked_status_freezed": beatmap.ranked_status_freezed,
             "playcount": beatmap.playcount,
             "passcount": beatmap.passcount,
-            "rankedby": beatmap.rankedby,
             "rating": beatmap.rating,
             "bancho_ranked_status": (
                 beatmap.bancho_ranked_status.value
