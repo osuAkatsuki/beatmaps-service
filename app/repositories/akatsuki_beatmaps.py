@@ -45,6 +45,8 @@ class AkatsukiBeatmap(BaseModel):
     count_sliders: int | None
     bancho_creator_id: int | None
     bancho_creator_name: str | None
+    key_count: int | None
+    """Only mania maps have one."""
 
     @property
     def deserves_update(self) -> bool:
@@ -89,6 +91,7 @@ def _parse_akatsuki_beatmap_record(rec: Record) -> AkatsukiBeatmap:
         count_sliders=rec["count_sliders"],
         bancho_creator_id=rec["bancho_creator_id"],
         bancho_creator_name=rec["bancho_creator_name"],
+        key_count=rec["key_count"],
     )
 
 
@@ -248,6 +251,7 @@ def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
         "count_sliders": beatmap.count_sliders,
         "bancho_creator_id": beatmap.bancho_creator_id,
         "bancho_creator_name": beatmap.bancho_creator_name,
+        "key_count": beatmap.key_count,
     }
 
 
@@ -258,14 +262,14 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
             ar, od, mode, max_combo, hit_length, bpm, ranked, latest_update,
             ranked_status_freezed, playcount, passcount, rating,
             bancho_ranked_status, count_circles, count_spinners, count_sliders,
-            bancho_creator_id, bancho_creator_name
+            bancho_creator_id, bancho_creator_name, key_count
         )
         VALUES (
             :beatmap_id, :beatmapset_id, :beatmap_md5, :song_name, :file_name,
             :ar, :od, :mode, :max_combo, :hit_length, :bpm, :ranked, :latest_update,
             :ranked_status_freezed, :playcount, :passcount, :rating,
             :bancho_ranked_status, :count_circles, :count_spinners, :count_sliders,
-            :bancho_creator_id, :bancho_creator_name
+            :bancho_creator_id, :bancho_creator_name, :key_count
         )
     """
     await state.database.execute(
@@ -307,7 +311,8 @@ async def update(beatmap: AkatsukiBeatmap) -> None:
             count_spinners = :count_spinners,
             count_sliders = :count_sliders,
             bancho_creator_id = :bancho_creator_id,
-            bancho_creator_name = :bancho_creator_name
+            bancho_creator_name = :bancho_creator_name,
+            key_count = :key_count
         WHERE beatmap_id = :beatmap_id
     """
     await state.database.execute(query=query, values=_column_values(beatmap))
