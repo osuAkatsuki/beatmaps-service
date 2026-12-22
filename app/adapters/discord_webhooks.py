@@ -3,7 +3,6 @@
 import logging
 from typing import TYPE_CHECKING
 from typing import Any
-from typing import Literal
 
 import httpx
 
@@ -11,6 +10,7 @@ from app import job_scheduling
 from app import settings
 
 if TYPE_CHECKING:
+    from app.common_models import RankedStatus
     from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 
 discord_webhooks_http_client = httpx.AsyncClient()
@@ -199,17 +199,32 @@ def schedule_hook(*, webhook_url: str | None, embed: Embed) -> None:
     return None
 
 
-def beatmap_status_change(
+def beatmap_status_changed(
     *,
-    old_beatmap: "AkatsukiBeatmap",
-    new_beatmap: "AkatsukiBeatmap",
-    action_taken: Literal["status_change", "frozen"],
+    beatmap: "AkatsukiBeatmap",
+    previous_status: "RankedStatus",
 ) -> None:
-    embed = Embed(title="Beatmap Status/Freeze Change During Update!", color=EDIT_COL)
-    if action_taken == "status_change":
-        embed.description = f"Non-frozen {old_beatmap.embed} has just been changed from {old_beatmap.ranked.name} to {new_beatmap.ranked.name}!"
-    else:
-        embed.description = f"{new_beatmap.embed} has just been frozen in transit from {old_beatmap.ranked.name} to {new_beatmap.ranked.name}!"
+    _post_beatmap_update(
+        f"{beatmap.embed} has just been changed from {previous_status.name} to {beatmap.ranked.name}, as on osu!.",
+    )
+
+
+def beatmap_status_kept(
+    *,
+    beatmap: "AkatsukiBeatmap",
+    osu_status: "RankedStatus",
+) -> None:
+    _post_beatmap_update(
+        f"{beatmap.embed} is now {osu_status.name} on osu!, but stays {beatmap.ranked.name} here!",
+    )
+
+
+def _post_beatmap_update(description: str) -> None:
+    embed = Embed(
+        title="Beatmap Status/Freeze Change During Update!",
+        description=description,
+        color=EDIT_COL,
+    )
     embed.set_author(name="beatmaps-service", icon_url=EDIT_ICON)
     embed.set_footer(text="This is an automated action performed by the server.")
 

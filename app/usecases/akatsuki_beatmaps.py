@@ -1,6 +1,7 @@
 import logging
 import time
 
+from app import state
 from app.adapters import aws_s3
 from app.adapters import discord_webhooks
 from app.adapters import osu_api_v1
@@ -72,6 +73,74 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
     return akatsuki_beatmap
 
 
+def _is_ranked(status: RankedStatus) -> bool:
+    return status in {RankedStatus.RANKED, RankedStatus.APPROVED}
+
+
+def _choose_status(
+    old_beatmap: AkatsukiBeatmap,
+    osu_status: RankedStatus,
+) -> RankedStatus:
+    """Ranked wins over loved, and loved over everything else, whether we or osu! gave the status."""
+    our_status = old_beatmap.ranked
+    if _is_ranked(our_status):
+        return our_status
+    if _is_ranked(osu_status):
+        return osu_status
+    if RankedStatus.LOVED in {our_status, osu_status}:
+        return RankedStatus.LOVED
+    return our_status if old_beatmap.ranked_status_freezed else osu_status
+
+
+async def _save_from_osu_api(
+    osu_api_beatmap: osu_api_v1.Beatmap,
+) -> AkatsukiBeatmap:
+    """Saves what osu! says about a beatmap, and keeps what's ours if we already have it."""
+    new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(osu_api_beatmap)
+    osu_status = new_beatmap.ranked
+
+    # Locking a row that doesn't exist would lock the ids around it, which can deadlock.
+    if await akatsuki_beatmaps.fetch_one_by_id(new_beatmap.beatmap_id) is None:
+        return await akatsuki_beatmaps.create_or_replace(new_beatmap)
+
+    async with state.database.transaction():
+        # Its status may have changed while we were waiting for osu!.
+        old_beatmap = await akatsuki_beatmaps.fetch_one_by_id_and_lock(
+            new_beatmap.beatmap_id,
+        )
+        if old_beatmap is None:
+            return await akatsuki_beatmaps.create_or_replace(new_beatmap)
+
+        if new_beatmap.beatmap_md5 == old_beatmap.beatmap_md5:
+            new_beatmap.playcount = old_beatmap.playcount
+            new_beatmap.passcount = old_beatmap.passcount
+            new_beatmap.rating = old_beatmap.rating
+        else:
+            logging.info(
+                "Replacing old version of beatmap",
+                extra={"old_beatmap": old_beatmap.model_dump()},
+            )
+
+        new_beatmap.ranked = _choose_status(old_beatmap, osu_status)
+        new_beatmap.ranked_status_freezed = (
+            old_beatmap.ranked_status_freezed or new_beatmap.ranked in FROZEN_STATUSES
+        )
+        # REPLACE locks more, and deadlocks with plays that are counted at the same time.
+        await akatsuki_beatmaps.update(new_beatmap)
+
+    if new_beatmap.ranked != old_beatmap.ranked:
+        discord_webhooks.beatmap_status_changed(
+            beatmap=new_beatmap,
+            previous_status=old_beatmap.ranked,
+        )
+    elif new_beatmap.ranked != osu_status and not old_beatmap.ranked_status_freezed:
+        discord_webhooks.beatmap_status_kept(
+            beatmap=new_beatmap,
+            osu_status=osu_status,
+        )
+    return new_beatmap
+
+
 async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
     if not old_beatmap.deserves_update:
         return old_beatmap
@@ -96,58 +165,9 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
         # TODO: fallback to beatmap mirror
         raise
 
-    new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(
-        new_osu_api_v1_beatmap,
-    )
-
-    # handle deleting the old beatmap etc.
-    if new_beatmap.beatmap_md5 != old_beatmap.beatmap_md5:
-        # delete any instances of the old map
-        logging.info(
-            "Deleting old beatmap",
-            extra={"old_beatmap": old_beatmap.model_dump()},
-        )
-        await akatsuki_beatmaps.delete_by_md5(old_beatmap.beatmap_md5)
-    else:
-        # the map may have changed in some ways (e.g. ranked status),
-        # but we want to make sure to keep our stats, because the map
-        # is the same from the player's pov (hit objects, ar/od, etc.)
-        new_beatmap.playcount = old_beatmap.playcount
-        new_beatmap.passcount = old_beatmap.passcount
-        new_beatmap.rating = old_beatmap.rating
-
-    if old_beatmap.ranked_status_freezed:
-        # if the previous version is status frozen
-        # we should force the old status on the new version
-        new_beatmap.ranked = old_beatmap.ranked
-        new_beatmap.ranked_status_freezed = True
-    elif old_beatmap.ranked != new_beatmap.ranked:
-        if new_beatmap.ranked is RankedStatus.PENDING and old_beatmap.ranked in {
-            RankedStatus.RANKED,
-            RankedStatus.APPROVED,
-            RankedStatus.LOVED,
-        }:
-            discord_webhooks.beatmap_status_change(
-                old_beatmap=old_beatmap,
-                new_beatmap=new_beatmap,
-                action_taken="frozen",
-            )
-            new_beatmap.ranked = old_beatmap.ranked
-            new_beatmap.ranked_status_freezed = True
-        else:
-            discord_webhooks.beatmap_status_change(
-                old_beatmap=old_beatmap,
-                new_beatmap=new_beatmap,
-                action_taken="status_change",
-            )
-
-    new_beatmap.latest_update = int(time.time())
-
-    new_beatmap = await akatsuki_beatmaps.create_or_replace(new_beatmap)
-
     # A cached .osu file stays valid until its MD5 stops matching the beatmap's,
     # which osu_files checks when serving it.
-    return new_beatmap
+    return await _save_from_osu_api(new_osu_api_v1_beatmap)
 
 
 async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
@@ -163,10 +183,7 @@ async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
         if osu_api_v1_beatmap is None:
             return None
 
-        new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(
-            osu_api_v1_beatmap,
-        )
-        beatmap = await akatsuki_beatmaps.create_or_replace(new_beatmap)
+        beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
 
     elif beatmap.deserves_update:
         try:
@@ -199,10 +216,7 @@ async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
         if osu_api_v1_beatmap is None:
             return None
 
-        new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(
-            osu_api_v1_beatmap,
-        )
-        beatmap = await akatsuki_beatmaps.create_or_replace(new_beatmap)
+        beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
 
     elif beatmap.deserves_update:
         try:
