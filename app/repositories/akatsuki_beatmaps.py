@@ -32,6 +32,9 @@ class AkatsukiBeatmap(BaseModel):
     mode: GameMode
     max_combo: int
     hit_length: int
+    """Seconds from the first object to the last, without the breaks."""
+    total_length: int | None
+    """Seconds from the start of the song to the last object. None if it isn't filled in yet."""
     bpm: int
     ranked: RankedStatus
     latest_update: int
@@ -79,6 +82,7 @@ def _parse_akatsuki_beatmap_record(rec: Record) -> AkatsukiBeatmap:
         mode=rec["mode"],
         max_combo=rec["max_combo"],
         hit_length=rec["hit_length"],
+        total_length=rec["total_length"],
         bpm=rec["bpm"],
         ranked=rec["ranked"],
         latest_update=rec["latest_update"],
@@ -230,6 +234,7 @@ def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
         "mode": beatmap.mode.value,
         "max_combo": beatmap.max_combo,
         "hit_length": beatmap.hit_length,
+        "total_length": beatmap.total_length,
         "bpm": beatmap.bpm,
         "ranked": beatmap.ranked.value,
         "latest_update": beatmap.latest_update,
@@ -251,14 +256,14 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
     query = """\
         REPLACE INTO beatmaps (
             beatmap_id, beatmapset_id, beatmap_md5, song_name, file_name,
-            ar, od, mode, max_combo, hit_length, bpm, ranked, latest_update,
+            ar, od, mode, max_combo, hit_length, total_length, bpm, ranked, latest_update,
             ranked_status_freezed, playcount, passcount, rating,
             bancho_ranked_status, count_circles, count_spinners, count_sliders,
             bancho_creator_id, bancho_creator_name, key_count
         )
         VALUES (
             :beatmap_id, :beatmapset_id, :beatmap_md5, :song_name, :file_name,
-            :ar, :od, :mode, :max_combo, :hit_length, :bpm, :ranked, :latest_update,
+            :ar, :od, :mode, :max_combo, :hit_length, :total_length, :bpm, :ranked, :latest_update,
             :ranked_status_freezed, :playcount, :passcount, :rating,
             :bancho_ranked_status, :count_circles, :count_spinners, :count_sliders,
             :bancho_creator_id, :bancho_creator_name, :key_count
@@ -291,6 +296,7 @@ async def update(beatmap: AkatsukiBeatmap) -> None:
             mode = :mode,
             max_combo = :max_combo,
             hit_length = :hit_length,
+            total_length = :total_length,
             bpm = :bpm,
             ranked = :ranked,
             latest_update = :latest_update,

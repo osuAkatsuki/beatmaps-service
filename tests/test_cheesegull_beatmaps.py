@@ -715,6 +715,12 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(get_beatmapset.await_count, 3)
 
+    async def test_a_beatmap_has_both_of_its_lengths(self) -> None:
+        beatmap = cheesegull_beatmaps.cheesegull_beatmap_from_osu_api_beatmap(
+            osu_api_beatmap(10),
+        )
+        self.assertEqual((beatmap.TotalLength, beatmap.HitLength), (120, 110))
+
     async def test_beatmap_osu_api_failure_is_not_cached(self) -> None:
         mirror_answer = cheesegull_beatmaps.cheesegull_beatmap_from_osu_api_beatmap(
             osu_api_beatmap(10),
