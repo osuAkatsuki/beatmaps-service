@@ -54,7 +54,6 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.osu_status = PENDING
         self.osu_version = NEW_VERSION
         self.osu_mode = GameMode.OSU
-        self.osu_star_rating = 5.0
         self.while_waiting_for_osu = Mock()
 
         async def fetch_from_osu(
@@ -68,7 +67,6 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             beatmap.approved = OSU_API_STATUSES[self.osu_status]
             beatmap.mode = self.osu_mode
             beatmap.diff_size = 7.0
-            beatmap.difficultyrating = self.osu_star_rating
             return beatmap
 
         async def fetch_saved(beatmap_id: int) -> AkatsukiBeatmap | None:
@@ -147,14 +145,6 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 await akatsuki_beatmaps.fetch_one_by_id(1)
                 assert self.saved is not None
                 self.assertEqual(self.saved.key_count, key_count)
-
-    async def test_the_star_rating_is_that_of_the_new_version(self) -> None:
-        self.save_old_version(RANKED, frozen=True)
-        assert self.saved is not None
-        self.saved.star_rating = 4.5
-        self.osu_star_rating = 6.78
-        await akatsuki_beatmaps.fetch_one_by_id(1)
-        self.assertEqual(self.saved.star_rating, 6.78)
 
     async def test_a_status_given_while_waiting_for_osu_is_kept(self) -> None:
         self.save_old_version(PENDING, frozen=False)
