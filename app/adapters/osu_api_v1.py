@@ -27,7 +27,7 @@ class Beatmap(BaseModel):
     artist: str
     beatmap_id: int
     beatmapset_id: int
-    bpm: float | None
+    bpm: float
     creator: str
     creator_id: int
     difficultyrating: float

@@ -29,6 +29,23 @@ def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     return "[General]" in text and "[Metadata]" in text
 
 
+async def fetch_version(*, beatmap_id: int, beatmap_md5: str) -> bytes | None:
+    """The file of exactly this version of a beatmap, or None if nobody has it.
+
+    Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
+    """
+    data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
+    if data is not None and hash_content(data) == beatmap_md5:
+        return data
+    data = await nekoha.fetch_osu_file_data(beatmap_id)
+    if data is not None and hash_content(data) == beatmap_md5:
+        return data
+    data = await osu_api_v1.fetch_beatmap_osu_file_data(beatmap_id)
+    if data is not None and hash_content(data) == beatmap_md5:
+        return data
+    return None
+
+
 async def fetch_beatmap_osu_file_data(
     beatmap_id: int,
     *,

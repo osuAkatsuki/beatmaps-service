@@ -12,6 +12,7 @@ from app.repositories import akatsuki_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmapSortBy
 from app.repositories.akatsuki_beatmaps import SortOrder
+from app.usecases import max_combos
 from app.usecases import osu_files
 
 IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
@@ -20,6 +21,8 @@ FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVE
 
 def _parse_akatsuki_beatmap_from_osu_api_v1_response(
     osu_api_beatmap: osu_api_v1.Beatmap,
+    *,
+    max_combo: int,
 ) -> AkatsukiBeatmap:
     filename = (
         ("{artist} - {title} ({creator}) [{version}].osu")
@@ -59,8 +62,8 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
         hit_length=osu_api_beatmap.hit_length,
         total_length=osu_api_beatmap.total_length,
         latest_update=int(time.time()),
-        max_combo=osu_api_beatmap.max_combo or 0,
-        bpm=round(osu_api_beatmap.bpm) if osu_api_beatmap.bpm is not None else 0,
+        max_combo=max_combo,
+        bpm=round(osu_api_beatmap.bpm),
         file_name=filename,
         ranked_status_freezed=frozen,
         rating=10.0,
@@ -103,7 +106,10 @@ async def _save_from_osu_api(
     osu_api_beatmap: osu_api_v1.Beatmap,
 ) -> AkatsukiBeatmap:
     """Saves what osu! says about a beatmap, and keeps what's ours if we already have it."""
-    new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(osu_api_beatmap)
+    new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(
+        osu_api_beatmap,
+        max_combo=await max_combos.fetch_max_combo(osu_api_beatmap),
+    )
     osu_status = new_beatmap.ranked
 
     # Locking a row that doesn't exist would lock the ids around it, which can deadlock.
