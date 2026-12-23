@@ -1,4 +1,5 @@
 import logging
+from typing import Literal
 
 import fosu
 
@@ -7,6 +8,9 @@ from app.common_models import GameMode
 from app.usecases import osu_files
 
 MANIA_HOLD_TICK_MS = 100
+
+# Akatsuki is played on stable, which gives some sliders another number of ticks than lazer.
+CLIENT: Literal["stable"] = "stable"
 
 
 class UnknownMaxComboError(Exception): ...
@@ -48,14 +52,11 @@ async def fetch_max_combo(osu_api_beatmap: Beatmap) -> int:
         raise _unknown(osu_api_beatmap, "its .osu file can't be read") from error
 
 
-# osu! calculates its max combos with lazer's code, so the files are read as lazer reads them.
-
-
 def _calculate_in_mania(osu_file_data: bytes) -> int:
     beatmap = fosu.parse(
         osu_file_data,
         sections=fosu.Sections.HIT_OBJECTS,
-        client="lazer",
+        client=CLIENT,
     )
     max_combo = len(beatmap.hit_objects)
     for hit_object in beatmap.hit_objects:
@@ -74,7 +75,7 @@ def _calculate_with_sliders(osu_file_data: bytes, mode: GameMode) -> int:
             | fosu.Sections.HIT_OBJECTS
         ),
         calculate_slider_events=True,
-        client="lazer",
+        client=CLIENT,
     )
     max_combo = 0
     for hit_object in beatmap.hit_objects:
