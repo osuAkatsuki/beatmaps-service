@@ -10,69 +10,63 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 
-import httpx
 from databases import Database
 
 from app import logger
 from app import settings
 from app.adapters import mysql
 from app.adapters.osu_api_v2 import api as osu_api_v2
+from app.adapters.osu_mirrors.backends import AbstractBeatmapMirror
+from app.adapters.osu_mirrors.backends.mino import MinoMirror
+from app.adapters.osu_mirrors.backends.nekoha import NekohaMirror
 from app.adapters.osu_mirrors.tags import Votes
-from app.adapters.osu_mirrors.tags import mino_votes
-from app.adapters.osu_mirrors.tags import mino_votes_on_sets
-from app.adapters.osu_mirrors.tags import nekoha_votes
-from app.adapters.osu_mirrors.tags import nekoha_votes_on_sets
 from app.repositories import beatmap_tags
 
 BEATMAPS_PER_WRITE = 1_000
-# It has a rate limit. The most played ones are also those that most likely have tags.
-MAX_SINGLE_SETS_OF_MINO = 1_000
+# For each beatmap, the first one that knows its tags counts.
+MIRRORS: list[AbstractBeatmapMirror] = [NekohaMirror(), MinoMirror()]
 
 
 async def main() -> int:
     logger.configure_logging()
-    async with (
-        Database(
-            url=mysql.create_dsn(
-                driver="aiomysql",
-                username=settings.DB_USER,
-                password=settings.DB_PASS,
-                host=settings.DB_HOST,
-                port=settings.DB_PORT,
-                database=settings.DB_NAME,
-            ),
-        ) as database,
-        httpx.AsyncClient(
-            headers={"User-Agent": "Akatsuki-Beatmaps-Service/1.0"},
-            timeout=httpx.Timeout(60.0, connect=5.0),
-        ) as http_client,
-    ):
+    async with Database(
+        url=mysql.create_dsn(
+            driver="aiomysql",
+            username=settings.DB_USER,
+            password=settings.DB_PASS,
+            host=settings.DB_HOST,
+            port=settings.DB_PORT,
+            database=settings.DB_NAME,
+        ),
+    ) as database:
         await beatmap_tags.store_tags(database, await osu_api_v2.get_tags())
 
         beatmaps = await beatmap_tags.fetch_searchable_beatmaps(database)
         votes: dict[int, Votes] = {}
 
-        # The first one that knows a beatmap's tags counts. The searches only find what's ranked or
-        # loved on osu!, so the beatmapsets that only are here have to be asked for one by one.
         finished = [
-            await add_votes("nekoha", nekoha_votes(http_client), beatmaps, votes),
-            await add_votes("mino", mino_votes(http_client), beatmaps, votes),
             await add_votes(
-                "nekoha",
-                nekoha_votes_on_sets(http_client, unknown_beatmapsets(beatmaps, votes)),
+                mirror.name,
+                mirror.fetch_votes_on_ranked_beatmaps(),
                 beatmaps,
                 votes,
-            ),
-            await add_votes(
-                "mino",
-                mino_votes_on_sets(
-                    http_client,
-                    unknown_beatmapsets(beatmaps, votes)[:MAX_SINGLE_SETS_OF_MINO],
-                ),
-                beatmaps,
-                votes,
-            ),
+            )
+            for mirror in MIRRORS
         ]
+        # They only find what's ranked or loved on osu! that way, so the beatmapsets that only are
+        # here have to be asked for. The most played ones most likely have tags.
+        for mirror in MIRRORS:
+            beatmapset_ids = unknown_beatmapsets(beatmaps, votes)
+            finished.append(
+                await add_votes(
+                    mirror.name,
+                    mirror.fetch_votes_on_beatmapsets(
+                        beatmapset_ids[: mirror.max_beatmapsets_to_fetch_votes_on],
+                    ),
+                    beatmaps,
+                    votes,
+                ),
+            )
 
         known_beatmap_ids = sorted(votes)
         changed = 0

@@ -1,4 +1,3 @@
-import functools
 import os
 import unittest
 from collections.abc import AsyncIterator
@@ -31,7 +30,10 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app import import_beatmap_tags
-from app.adapters.osu_mirrors import tags
+from app.adapters.osu_mirrors.backends import AbstractBeatmapMirror
+from app.adapters.osu_mirrors.backends.mino import RANKED_STATUSES
+from app.adapters.osu_mirrors.backends.mino import MinoMirror
+from app.adapters.osu_mirrors.backends.nekoha import NekohaMirror
 from app.adapters.osu_mirrors.tags import Votes
 from app.repositories.beatmap_tags import strength
 
@@ -46,19 +48,21 @@ def beatmapset(beatmap_id: int, votes: Votes | None) -> dict[str, Any]:
     return {"beatmaps": [{"id": beatmap_id, "top_tag_ids": top_tag_ids}]}
 
 
-async def collect(
-    fetch: Callable[[httpx.AsyncClient], AsyncIterator[dict[int, Votes]]],
+def answer_with(
     handler: Callable[[httpx.Request], httpx.Response],
-) -> dict[int, Votes]:
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
-        return {
-            beatmap_id: votes
-            async for page in fetch(http_client)
-            for beatmap_id, votes in page.items()
-        }
+    mirror: AbstractBeatmapMirror,
+) -> AbstractBeatmapMirror:
+    mirror.http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return mirror
 
 
-@patch("app.adapters.osu_mirrors.tags.asyncio.sleep", AsyncMock())
+async def collect(pages: AsyncIterator[dict[int, Votes]]) -> dict[int, Votes]:
+    return {
+        beatmap_id: votes async for page in pages for beatmap_id, votes in page.items()
+    }
+
+
+@patch("asyncio.sleep", AsyncMock())
 class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_nekoha_returns_every_page(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -66,7 +70,9 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
             beatmapsets = [beatmapset(page, {15: page})] if page <= 20 else []
             return httpx.Response(200, json={"beatmapsets": beatmapsets})
 
-        votes = await collect(tags.nekoha_votes, handler)
+        votes = await collect(
+            answer_with(handler, NekohaMirror()).fetch_votes_on_ranked_beatmaps(),
+        )
 
         self.assertEqual(votes, {page: {15: page} for page in range(1, 21)})
 
@@ -85,7 +91,9 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
                 json=beatmapsets.get((params["status"], params["offset"]), []),
             )
 
-        votes = await collect(tags.mino_votes, handler)
+        votes = await collect(
+            answer_with(handler, MinoMirror()).fetch_votes_on_ranked_beatmaps(),
+        )
 
         self.assertEqual(votes, {1: {15: 2}, 2: {}, 3: {34: 5}, 4: {17: 1}})
 
@@ -97,11 +105,9 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=beatmapset(beatmapset_id, {15: 2}))
 
         beatmapset_ids = list(range(1, 60))
-        for fetch in (tags.nekoha_votes_on_sets, tags.mino_votes_on_sets):
-            votes = await collect(
-                functools.partial(fetch, beatmapset_ids=beatmapset_ids),
-                handler,
-            )
+        for mirror in (NekohaMirror(), MinoMirror()):
+            answer_with(handler, mirror)
+            votes = await collect(mirror.fetch_votes_on_beatmapsets(beatmapset_ids))
             self.assertEqual(sorted(votes), [n for n in beatmapset_ids if n != 30])
 
     async def test_unknown_tags_are_not_the_same_as_none(self) -> None:
@@ -113,7 +119,12 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
                 json={"beatmapsets": beatmapsets if is_first else []},
             )
 
-        self.assertEqual(await collect(tags.nekoha_votes, handler), {2: {}})
+        self.assertEqual(
+            await collect(
+                answer_with(handler, NekohaMirror()).fetch_votes_on_ranked_beatmaps(),
+            ),
+            {2: {}},
+        )
 
     async def test_a_failed_page_is_fetched_again(self) -> None:
         requests = 0
@@ -125,8 +136,13 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(502)
             return httpx.Response(200, json=[])
 
-        self.assertEqual(await collect(tags.mino_votes, handler), {})
-        self.assertEqual(requests, 1 + len(tags.MINO_STATUSES))
+        self.assertEqual(
+            await collect(
+                answer_with(handler, MinoMirror()).fetch_votes_on_ranked_beatmaps(),
+            ),
+            {},
+        )
+        self.assertEqual(requests, 1 + len(RANKED_STATUSES))
 
     async def test_a_rate_limit_ends_it_at_once(self) -> None:
         requests = 0
@@ -137,7 +153,9 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(429)
 
         with self.assertRaises(httpx.HTTPStatusError):
-            await collect(tags.mino_votes, handler)
+            await collect(
+                answer_with(handler, MinoMirror()).fetch_votes_on_ranked_beatmaps(),
+            )
         self.assertEqual(requests, 1)
 
 

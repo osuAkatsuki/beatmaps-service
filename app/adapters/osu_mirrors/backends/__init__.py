@@ -1,4 +1,5 @@
 from abc import ABC
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 from typing import ClassVar
@@ -9,6 +10,7 @@ import httpx
 
 from app.adapters.osu_mirrors.resilience import MirrorHealth
 from app.adapters.osu_mirrors.resilience import TokenBucket
+from app.adapters.osu_mirrors.tags import Votes
 from app.common_models import CheesegullBeatmap
 from app.common_models import CheesegullBeatmapset
 from app.repositories.beatmap_mirror_requests import MirrorResource
@@ -30,6 +32,8 @@ class AbstractBeatmapMirror(ABC):
     base_url: ClassVar[str]
     supported_resources: ClassVar[set[MirrorResource]]
     requests_per_second: ClassVar[float | None] = None  # Rate limit, if known
+    # How many beatmapsets one import may ask it for the votes on, if that's limited
+    max_beatmapsets_to_fetch_votes_on: ClassVar[int | None] = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.http_client = httpx.AsyncClient(
@@ -73,4 +77,15 @@ class AbstractBeatmapMirror(ABC):
         beatmap_id: int,
     ) -> BeatmapMirrorResponse[bytes | None]:
         """Fetch a beatmap's background image from a beatmap mirror."""
+        raise NotImplementedError()
+
+    def fetch_votes_on_ranked_beatmaps(self) -> AsyncIterator[dict[int, Votes]]:
+        """Fetch the votes on every ranked, approved and loved beatmap whose tags it knows."""
+        raise NotImplementedError()
+
+    def fetch_votes_on_beatmapsets(
+        self,
+        beatmapset_ids: list[int],
+    ) -> AsyncIterator[dict[int, Votes]]:
+        """Fetch the votes on these beatmapsets, one by one, whatever their status is."""
         raise NotImplementedError()

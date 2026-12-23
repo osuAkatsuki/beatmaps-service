@@ -1,9 +1,23 @@
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
 import httpx
 from typing_extensions import override
 
 from app.adapters.osu_mirrors.backends import AbstractBeatmapMirror
 from app.adapters.osu_mirrors.backends import BeatmapMirrorResponse
+from app.adapters.osu_mirrors.tags import Votes
+from app.adapters.osu_mirrors.tags import fetch_votes_on_beatmapset
+from app.adapters.osu_mirrors.tags import get
+from app.adapters.osu_mirrors.tags import votes_by_beatmap
 from app.repositories.beatmap_mirror_requests import MirrorResource
+
+# It has no rate limit, and its owner allows us to ask as much as we like.
+CONCURRENT_SEARCH_PAGES = 8
+CONCURRENT_BEATMAPSETS = 24
+# Far more than there are
+MAX_SEARCH_PAGES = 2_000
 
 
 class NekohaMirror(AbstractBeatmapMirror):
@@ -43,3 +57,51 @@ class NekohaMirror(AbstractBeatmapMirror):
                 status_code=response.status_code if response else None,
                 error_message=str(exc),
             )
+
+    @override
+    async def fetch_votes_on_ranked_beatmaps(self) -> AsyncIterator[dict[int, Votes]]:
+        for first in range(1, MAX_SEARCH_PAGES, CONCURRENT_SEARCH_PAGES):
+            pages = await asyncio.gather(
+                *(
+                    self._search_ranked_beatmapsets(page)
+                    for page in range(first, first + CONCURRENT_SEARCH_PAGES)
+                ),
+            )
+            for beatmapsets in pages:
+                yield votes_by_beatmap(beatmapsets)
+            if not all(pages):
+                return
+        raise RuntimeError(f"Nekoha has more than {MAX_SEARCH_PAGES} pages")
+
+    async def _search_ranked_beatmapsets(self, page: int) -> list[dict[str, Any]]:
+        response = await get(
+            self.http_client,
+            f"{self.base_url}/api/beatmapsets/search",
+            params={
+                "status": "ranked,approved,loved",
+                "sort": "id",
+                "order": "asc",
+                "page": page,
+            },
+        )
+        beatmapsets: list[dict[str, Any]] = response.json()["beatmapsets"]
+        return beatmapsets
+
+    @override
+    async def fetch_votes_on_beatmapsets(
+        self,
+        beatmapset_ids: list[int],
+    ) -> AsyncIterator[dict[int, Votes]]:
+        for start in range(0, len(beatmapset_ids), CONCURRENT_BEATMAPSETS):
+            for votes in await asyncio.gather(
+                *(
+                    fetch_votes_on_beatmapset(
+                        self.http_client,
+                        f"{self.base_url}/api/beatmapsets/{beatmapset_id}",
+                    )
+                    for beatmapset_id in beatmapset_ids[
+                        start : start + CONCURRENT_BEATMAPSETS
+                    ]
+                ),
+            ):
+                yield votes
