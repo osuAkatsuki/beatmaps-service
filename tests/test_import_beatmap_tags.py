@@ -151,10 +151,16 @@ class AddVotesTestCase(unittest.IsolatedAsyncioTestCase):
 
         votes: dict[int, Votes] = {}
         await import_beatmap_tags.add_votes(
-            "nekoha", nekoha(), {1: 10, 2: 20, 3: 30}, votes,
+            "nekoha",
+            nekoha(),
+            {1: 10, 2: 20, 3: 30},
+            votes,
         )
         await import_beatmap_tags.add_votes(
-            "mino", mino(), {1: 10, 2: 20, 3: 30}, votes,
+            "mino",
+            mino(),
+            {1: 10, 2: 20, 3: 30},
+            votes,
         )
 
         self.assertEqual(votes, {1: {15: 3}, 2: {34: 4}})
