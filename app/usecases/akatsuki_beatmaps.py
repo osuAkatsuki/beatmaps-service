@@ -75,6 +75,7 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
             if osu_api_beatmap.mode is GameMode.MANIA
             else None
         ),
+        star_rating=osu_api_beatmap.difficultyrating,
     )
     return akatsuki_beatmap
 
