@@ -2,9 +2,9 @@ aiobotocore
 cryptography
 databases[aiomysql]
 fastapi
+fosu==0.11.0
 httpx
 python-dotenv
 python-json-logger
 pyyaml
-rosu-pp-py
 uvicorn
