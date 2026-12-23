@@ -96,6 +96,12 @@ class MaxComboTestCase(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(max_combo, expected)
 
+    async def test_a_slider_without_a_path_only_gives_combo_at_its_start(self) -> None:
+        file = OSU_FILE.replace(b"L|300:100,1,200", b"L|300:100,1,-200")
+        self.sources["get_object_data"].return_value = file
+        beatmap = beatmap_without_max_combo(file_md5=hashlib.md5(file).hexdigest())
+        self.assertEqual(await max_combos.fetch_max_combo(beatmap), 3)
+
     async def test_a_beatmap_without_objects_has_none(self) -> None:
         beatmap = beatmap_without_max_combo(
             count_normal=0,

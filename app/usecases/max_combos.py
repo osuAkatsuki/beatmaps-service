@@ -80,9 +80,10 @@ def _calculate_with_sliders(osu_file_data: bytes, mode: GameMode) -> int:
     max_combo = 0
     for hit_object in beatmap.hit_objects:
         if isinstance(hit_object, fosu.Slider):
-            # The legacy last tick only moves when the tail is judged.
+            # A slider's end gives its combo at the legacy last tick, which a
+            # slider without a path doesn't have.
             max_combo += sum(
-                event.type is not fosu.SliderEventType.LEGACY_LAST_TICK
+                event.type is not fosu.SliderEventType.TAIL
                 for event in hit_object.events
             )
         elif isinstance(hit_object, fosu.Spinner):
