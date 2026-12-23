@@ -44,11 +44,11 @@ class AkatsukiBeatmap(BaseModel):
     rating: float
     bancho_ranked_status: RankedStatus
     """NOT_SUBMITTED if osu! no longer has it."""
-    count_circles: int | None
-    count_spinners: int | None
-    count_sliders: int | None
-    bancho_creator_id: int | None
-    bancho_creator_name: str | None
+    count_circles: int
+    count_spinners: int
+    count_sliders: int
+    bancho_creator_id: int
+    bancho_creator_name: str
     key_count: int | None
     """Only mania maps have one."""
 

@@ -6,4 +6,5 @@ httpx
 python-dotenv
 python-json-logger
 pyyaml
+rosu-pp-py
 uvicorn
