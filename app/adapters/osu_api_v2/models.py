@@ -148,7 +148,7 @@ class Beatmapset(BaseModel):
     id: int
     nsfw: bool
     offset: int
-    play_count: int
+    play_count: int | None  # None in some of Nekoha's copies
     preview_url: str
     source: str
     spotlight: bool
@@ -161,14 +161,14 @@ class Beatmapset(BaseModel):
 
 class BeatmapsetExtended(Beatmapset):
     bpm: float | None
-    can_be_hyped: bool
+    can_be_hyped: bool | None  # None in some of Nekoha's copies
     deleted_at: datetime | None
-    discussion_enabled: bool
-    discussion_locked: bool
+    discussion_enabled: bool | None  # None in some of Nekoha's copies
+    discussion_locked: bool | None  # None in some of Nekoha's copies
     is_scoreable: bool
     last_updated: datetime
     legacy_thread_url: str | None
-    nominations_summary: NominationsSummary
+    nominations_summary: NominationsSummary | None  # None in some of Nekoha's copies
     ranked: int  # TODO: enum
     ranked_date: datetime | None
     storyboard: bool

@@ -8,6 +8,7 @@ from app.adapters.osu_api_v2 import api as osu_api_v2
 from app.adapters.osu_api_v2.models import BeatmapExtended
 from app.adapters.osu_api_v2.models import BeatmapsetExtended
 from app.adapters.osu_api_v2.models import Category
+from app.adapters.osu_mirrors.backends import nekoha
 from app.common_models import CheesegullBeatmap
 from app.common_models import CheesegullBeatmapset
 from app.common_models import CheesegullRankedStatus
@@ -21,7 +22,12 @@ from app.expiring_lru_cache import ExpiringLruCache
 MAX_CACHED_BEATMAPS = 20_000
 NOT_FOUND_CACHE_TTL = timedelta(minutes=5)
 
-# The osu! API's answers by ID, where None means the osu! API answered "not found".
+# osu!'s status of beatmaps that hardly ever change any more, so that Nekoha's copy is as
+# good as asking osu!, which allows us far fewer requests.
+SETTLED_OSU_API_STATUSES = {"graveyard", "ranked", "approved", "loved"}
+
+# What the osu! API says by ID, asked directly or copied by Nekoha. None means the osu! API
+# answered "not found".
 cheesegull_beatmaps_cache: ExpiringLruCache[int, CheesegullBeatmap | None] = (
     ExpiringLruCache(name="cheesegull_beatmaps", max_size=MAX_CACHED_BEATMAPS)
 )
@@ -134,6 +140,17 @@ def _cache_beatmaps_of(
         )
 
 
+def _is_settled(osu_api_beatmap: BeatmapExtended) -> bool:
+    return osu_api_beatmap.status in SETTLED_OSU_API_STATUSES
+
+
+def _is_set_settled(osu_api_beatmapset: BeatmapsetExtended) -> bool:
+    return osu_api_beatmapset.status in SETTLED_OSU_API_STATUSES and all(
+        _is_settled(osu_api_beatmap)
+        for osu_api_beatmap in osu_api_beatmapset.beatmaps or []
+    )
+
+
 async def fetch_one_cheesegull_beatmap(
     beatmap_id: int,
     *,
@@ -144,10 +161,15 @@ async def fetch_one_cheesegull_beatmap(
     if cached is not None:
         return cached.value
 
+    osu_api_beatmap: BeatmapExtended | None
     cheesegull_beatmap: CheesegullBeatmap | None
     try:
+        nekoha_beatmap = await nekoha.fetch_beatmap(beatmap_id)
         try:
-            osu_api_beatmap = await osu_api_v2.get_beatmap(beatmap_id)
+            if nekoha_beatmap is not None and _is_settled(nekoha_beatmap):
+                osu_api_beatmap = nekoha_beatmap
+            else:
+                osu_api_beatmap = await osu_api_v2.get_beatmap(beatmap_id)
             if osu_api_beatmap is None:
                 cheesegull_beatmaps_cache.set(
                     beatmap_id,
@@ -159,15 +181,20 @@ async def fetch_one_cheesegull_beatmap(
             cheesegull_beatmap = cheesegull_beatmap_from_osu_api_beatmap(
                 osu_api_beatmap,
             )
-        except OsuApiBackoffError:
-            return None
-        except Exception:
-            # Fallback to mirror
-            cheesegull_beatmap = await osu_mirrors.fetch_one_cheesegull_beatmap(
-                beatmap_id,
-            )
-            if cheesegull_beatmap is None:
+        except Exception as exc:
+            if nekoha_beatmap is not None:
+                cheesegull_beatmap = cheesegull_beatmap_from_osu_api_beatmap(
+                    nekoha_beatmap,
+                )
+            elif isinstance(exc, OsuApiBackoffError):
                 return None
+            else:
+                # Fallback to mirror
+                cheesegull_beatmap = await osu_mirrors.fetch_one_cheesegull_beatmap(
+                    beatmap_id,
+                )
+                if cheesegull_beatmap is None:
+                    return None
         else:
             cheesegull_beatmaps_cache.set(
                 beatmap_id,
@@ -210,10 +237,15 @@ async def fetch_one_cheesegull_beatmapset(
             _cache_beatmaps_of(cached.value, ttl=cached.time_left())
         return cached.value
 
+    osu_api_beatmapset: BeatmapsetExtended | None
     cheesegull_beatmapset: CheesegullBeatmapset | None
     try:
+        nekoha_beatmapset = await nekoha.fetch_beatmapset(beatmapset_id)
         try:
-            osu_api_beatmapset = await osu_api_v2.get_beatmapset(beatmapset_id)
+            if nekoha_beatmapset is not None and _is_set_settled(nekoha_beatmapset):
+                osu_api_beatmapset = nekoha_beatmapset
+            else:
+                osu_api_beatmapset = await osu_api_v2.get_beatmapset(beatmapset_id)
             if osu_api_beatmapset is None:
                 cheesegull_beatmapsets_cache.set(
                     beatmapset_id,
@@ -224,15 +256,22 @@ async def fetch_one_cheesegull_beatmapset(
             cheesegull_beatmapset = cheesegull_beatmapset_from_osu_api_beatmapset(
                 osu_api_beatmapset,
             )
-        except OsuApiBackoffError:
-            return None
-        except Exception:
-            # Fallback to mirror
-            cheesegull_beatmapset = await osu_mirrors.fetch_one_cheesegull_beatmapset(
-                beatmapset_id,
-            )
-            if cheesegull_beatmapset is None:
+        except Exception as exc:
+            if nekoha_beatmapset is not None:
+                cheesegull_beatmapset = cheesegull_beatmapset_from_osu_api_beatmapset(
+                    nekoha_beatmapset,
+                )
+            elif isinstance(exc, OsuApiBackoffError):
                 return None
+            else:
+                # Fallback to mirror
+                cheesegull_beatmapset = (
+                    await osu_mirrors.fetch_one_cheesegull_beatmapset(
+                        beatmapset_id,
+                    )
+                )
+                if cheesegull_beatmapset is None:
+                    return None
         else:
             _cache_beatmapset_and_its_beatmaps(
                 beatmapset_id,
