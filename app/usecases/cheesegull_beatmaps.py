@@ -51,7 +51,7 @@ def cheesegull_beatmap_from_osu_api_beatmap(
         CS=beatmap.cs,
         HP=beatmap.drain,
         TotalLength=beatmap.total_length,
-        HitLength=beatmap.total_length,
+        HitLength=beatmap.hit_length,
         Playcount=beatmap.playcount,
         Passcount=beatmap.passcount,
         MaxCombo=beatmap.max_combo or 0,

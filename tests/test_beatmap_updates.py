@@ -137,6 +137,12 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
 
+    async def test_both_lengths_are_saved(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        await akatsuki_beatmaps.fetch_one_by_id(1)
+        assert self.saved is not None
+        self.assertEqual((self.saved.hit_length, self.saved.total_length), (120, 130))
+
     async def test_only_mania_maps_have_a_key_count(self) -> None:
         for mode, key_count in ((GameMode.MANIA, 7), (GameMode.OSU, None)):
             with self.subTest(mode):

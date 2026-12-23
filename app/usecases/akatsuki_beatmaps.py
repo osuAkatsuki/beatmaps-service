@@ -57,6 +57,7 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
         od=osu_api_beatmap.diff_overall,
         ar=osu_api_beatmap.diff_approach,
         hit_length=osu_api_beatmap.hit_length,
+        total_length=osu_api_beatmap.total_length,
         latest_update=int(time.time()),
         max_combo=osu_api_beatmap.max_combo or 0,
         bpm=round(osu_api_beatmap.bpm) if osu_api_beatmap.bpm is not None else 0,
