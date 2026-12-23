@@ -21,8 +21,10 @@ SETS_PER_PAGE = 100
 # About three times as many as there are
 MAX_PAGES = 2_000
 
+# Nekoha has no rate limit, and its owner allows us to ask as much as we like.
 NEKOHA_CONCURRENT_PAGES = 8
-MINO_SECONDS_PER_PAGE = 0.5
+NEKOHA_CONCURRENT_SETS = 24
+MINO_SECONDS_PER_REQUEST = 0.5
 # Ranked, approved and loved, which it can only search one at a time
 MINO_STATUSES = (1, 2, 4)
 
@@ -73,9 +75,9 @@ async def mino_votes(http_client: httpx.AsyncClient) -> AsyncIterator[dict[int, 
                         "limit": SETS_PER_PAGE,
                         "offset": page * SETS_PER_PAGE,
                     },
-                    headers={"x-ratelimit-key": settings.MINO_INCREASED_RATELIMIT_KEY},
+                    headers=_mino_headers(),
                 ),
-                asyncio.sleep(MINO_SECONDS_PER_PAGE),
+                asyncio.sleep(MINO_SECONDS_PER_REQUEST),
             )
             beatmapsets = response.json()
             if not beatmapsets:
@@ -85,11 +87,67 @@ async def mino_votes(http_client: httpx.AsyncClient) -> AsyncIterator[dict[int, 
             raise RuntimeError(f"Mino has more than {MAX_PAGES} pages")
 
 
+async def nekoha_votes_on_sets(
+    http_client: httpx.AsyncClient,
+    beatmapset_ids: list[int],
+) -> AsyncIterator[dict[int, Votes]]:
+    """The votes on these beatmapsets, for those that aren't ranked or loved on osu!."""
+    for start in range(0, len(beatmapset_ids), NEKOHA_CONCURRENT_SETS):
+        for votes in await asyncio.gather(
+            *(
+                _votes_on_set(
+                    http_client,
+                    f"{NekohaMirror.base_url}/api/beatmapsets/{beatmapset_id}",
+                )
+                for beatmapset_id in beatmapset_ids[
+                    start : start + NEKOHA_CONCURRENT_SETS
+                ]
+            ),
+        ):
+            yield votes
+
+
+async def mino_votes_on_sets(
+    http_client: httpx.AsyncClient,
+    beatmapset_ids: list[int],
+) -> AsyncIterator[dict[int, Votes]]:
+    """The votes on these beatmapsets, for those that aren't ranked or loved on osu!."""
+    for beatmapset_id in beatmapset_ids:
+        votes, _ = await asyncio.gather(
+            _votes_on_set(
+                http_client,
+                f"{MinoMirror.base_url}/api/v2/s/{beatmapset_id}",
+                headers=_mino_headers(),
+            ),
+            asyncio.sleep(MINO_SECONDS_PER_REQUEST),
+        )
+        yield votes
+
+
+def _mino_headers() -> dict[str, str]:
+    return {"x-ratelimit-key": settings.MINO_INCREASED_RATELIMIT_KEY}
+
+
+async def _votes_on_set(
+    http_client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str] | None = None,
+) -> dict[int, Votes]:
+    """Empty if the mirror doesn't have it."""
+    try:
+        response = await _get(http_client, url, headers=headers)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == httpx.codes.NOT_FOUND:
+            return {}
+        raise
+    return _votes([response.json()])
+
+
 async def _get(
     http_client: httpx.AsyncClient,
     url: str,
     *,
-    params: dict[str, str | int],
+    params: dict[str, str | int] | None = None,
     headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     for attempt in range(1, ATTEMPTS + 1):
@@ -98,11 +156,11 @@ async def _get(
             response.raise_for_status()
             return response
         except httpx.HTTPError as exc:
-            is_rate_limited = (
-                isinstance(exc, httpx.HTTPStatusError)
-                and exc.response.status_code == httpx.codes.TOO_MANY_REQUESTS
+            # Asking again doesn't help if there's no such thing, or if we asked too much.
+            is_refused = (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error
             )
-            if is_rate_limited or attempt == ATTEMPTS:
+            if is_refused or attempt == ATTEMPTS:
                 raise
             logging.warning(
                 "Failed to fetch tags from a mirror, trying again",

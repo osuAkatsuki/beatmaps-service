@@ -19,10 +19,14 @@ from app.adapters import mysql
 from app.adapters.osu_api_v2 import api as osu_api_v2
 from app.adapters.osu_mirrors.tags import Votes
 from app.adapters.osu_mirrors.tags import mino_votes
+from app.adapters.osu_mirrors.tags import mino_votes_on_sets
 from app.adapters.osu_mirrors.tags import nekoha_votes
+from app.adapters.osu_mirrors.tags import nekoha_votes_on_sets
 from app.repositories import beatmap_tags
 
 BEATMAPS_PER_WRITE = 1_000
+# It has a rate limit. The most played ones are also those that most likely have tags.
+MAX_SINGLE_SETS_OF_MINO = 1_000
 
 
 async def main() -> int:
@@ -45,21 +49,30 @@ async def main() -> int:
     ):
         await beatmap_tags.store_tags(database, await osu_api_v2.get_tags())
 
-        beatmap_ids = await beatmap_tags.fetch_searchable_beatmap_ids(database)
+        beatmaps = await beatmap_tags.fetch_searchable_beatmaps(database)
         votes: dict[int, Votes] = {}
-        # The first one that knows a beatmap's tags counts.
-        nekoha_finished = await add_votes(
-            "nekoha",
-            nekoha_votes(http_client),
-            beatmap_ids,
-            votes,
-        )
-        mino_finished = await add_votes(
-            "mino",
-            mino_votes(http_client),
-            beatmap_ids,
-            votes,
-        )
+
+        # The first one that knows a beatmap's tags counts. The searches only find what's ranked or
+        # loved on osu!, so the beatmapsets that only are here have to be asked for one by one.
+        finished = [
+            await add_votes("nekoha", nekoha_votes(http_client), beatmaps, votes),
+            await add_votes("mino", mino_votes(http_client), beatmaps, votes),
+            await add_votes(
+                "nekoha",
+                nekoha_votes_on_sets(http_client, unknown_beatmapsets(beatmaps, votes)),
+                beatmaps,
+                votes,
+            ),
+            await add_votes(
+                "mino",
+                mino_votes_on_sets(
+                    http_client,
+                    unknown_beatmapsets(beatmaps, votes)[:MAX_SINGLE_SETS_OF_MINO],
+                ),
+                beatmaps,
+                votes,
+            ),
+        ]
 
         known_beatmap_ids = sorted(votes)
         changed = 0
@@ -77,19 +90,33 @@ async def main() -> int:
     logging.info(
         "Imported the tags of beatmaps",
         extra={
-            "beatmaps": len(beatmap_ids),
+            "beatmaps": len(beatmaps),
             "beatmaps_known": len(votes),
             "beatmaps_with_tags": sum(bool(tags) for tags in votes.values()),
             "beatmaps_changed": changed,
         },
     )
-    return 0 if nekoha_finished and mino_finished else 1
+    return 0 if all(finished) else 1
+
+
+def unknown_beatmapsets(
+    beatmaps: dict[int, int],
+    votes: dict[int, Votes],
+) -> list[int]:
+    """Those with a beatmap that nobody knew the tags of, the most played ones first."""
+    return list(
+        dict.fromkeys(
+            beatmapset_id
+            for beatmap_id, beatmapset_id in beatmaps.items()
+            if beatmap_id not in votes
+        ),
+    )
 
 
 async def add_votes(
     mirror: str,
     pages: AsyncIterator[dict[int, Votes]],
-    beatmap_ids: set[int],
+    beatmaps: dict[int, int],
     votes: dict[int, Votes],
 ) -> bool:
     """Adds the votes on those of the beatmaps that have none yet. Returns whether it got all pages."""
@@ -98,7 +125,7 @@ async def add_votes(
     try:
         async for page in pages:
             for beatmap_id, beatmap_votes in page.items():
-                if beatmap_id in beatmap_ids:
+                if beatmap_id in beatmaps:
                     votes.setdefault(beatmap_id, beatmap_votes)
     except Exception:
         logging.exception(

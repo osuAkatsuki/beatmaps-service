@@ -1,3 +1,4 @@
+import functools
 import os
 import unittest
 from collections.abc import AsyncIterator
@@ -88,6 +89,21 @@ class MirrorTagsTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(votes, {1: {15: 2}, 2: {}, 3: {34: 5}, 4: {17: 1}})
 
+    async def test_single_beatmapsets_that_a_mirror_lacks_are_left_out(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            beatmapset_id = int(request.url.path.split("/")[-1])
+            if beatmapset_id == 30:
+                return httpx.Response(404)
+            return httpx.Response(200, json=beatmapset(beatmapset_id, {15: 2}))
+
+        beatmapset_ids = list(range(1, 60))
+        for fetch in (tags.nekoha_votes_on_sets, tags.mino_votes_on_sets):
+            votes = await collect(
+                functools.partial(fetch, beatmapset_ids=beatmapset_ids),
+                handler,
+            )
+            self.assertEqual(sorted(votes), [n for n in beatmapset_ids if n != 30])
+
     async def test_unknown_tags_are_not_the_same_as_none(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             beatmapsets = [beatmapset(1, None), beatmapset(2, {})]
@@ -134,10 +150,23 @@ class AddVotesTestCase(unittest.IsolatedAsyncioTestCase):
             yield {1: {15: 2}, 2: {34: 4}}
 
         votes: dict[int, Votes] = {}
-        await import_beatmap_tags.add_votes("nekoha", nekoha(), {1, 2, 3}, votes)
-        await import_beatmap_tags.add_votes("mino", mino(), {1, 2, 3}, votes)
+        await import_beatmap_tags.add_votes(
+            "nekoha", nekoha(), {1: 10, 2: 20, 3: 30}, votes
+        )
+        await import_beatmap_tags.add_votes(
+            "mino", mino(), {1: 10, 2: 20, 3: 30}, votes
+        )
 
         self.assertEqual(votes, {1: {15: 3}, 2: {34: 4}})
+
+    async def test_unknown_beatmapsets_are_asked_for_once_and_most_played_first(
+        self,
+    ) -> None:
+        beatmaps = {5: 50, 1: 10, 6: 50, 2: 20, 3: 30}
+        self.assertEqual(
+            import_beatmap_tags.unknown_beatmapsets(beatmaps, {1: {15: 3}, 6: {}}),
+            [50, 20, 30],
+        )
 
     async def test_a_mirror_that_breaks_off_keeps_what_it_returned(self) -> None:
         async def mirror() -> AsyncIterator[dict[int, Votes]]:
@@ -149,7 +178,7 @@ class AddVotesTestCase(unittest.IsolatedAsyncioTestCase):
             is_finished = await import_beatmap_tags.add_votes(
                 "mirror",
                 mirror(),
-                {1, 2},
+                {1: 10, 2: 20},
                 votes,
             )
 

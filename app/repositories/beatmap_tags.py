@@ -18,12 +18,17 @@ async def store_tags(database: Database, tags: list[Tag]) -> None:
     )
 
 
-async def fetch_searchable_beatmap_ids(database: Database) -> set[int]:
-    """The ranked, approved and loved beatmaps."""
+async def fetch_searchable_beatmaps(database: Database) -> dict[int, int]:
+    """The beatmapsets of the ranked, approved and loved beatmaps, the most played ones first."""
     rows = await database.fetch_all(
-        "SELECT beatmap_id FROM beatmaps WHERE ranked IN (2, 3, 5)",
+        """\
+        SELECT beatmap_id, beatmapset_id
+        FROM beatmaps
+        WHERE ranked IN (2, 3, 5)
+        ORDER BY playcount DESC
+        """,
     )
-    return {row["beatmap_id"] for row in rows}
+    return {row["beatmap_id"]: row["beatmapset_id"] for row in rows}
 
 
 async def store_votes(database: Database, votes: dict[int, Votes]) -> int:
