@@ -29,14 +29,6 @@ def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     return "[General]" in text and "[Metadata]" in text
 
 
-async def _fetch_from_nekoha(beatmap_id: int, *, beatmap_md5: str) -> bytes | None:
-    """The file, if Nekoha has this version of it."""
-    data = await nekoha.fetch_osu_file_data(beatmap_id)
-    if data is None or hash_content(data) != beatmap_md5:
-        return None
-    return data
-
-
 async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
     """The beatmap's file, or None if there is none.
 
@@ -50,11 +42,10 @@ async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
         if cached_data is not None and hash_content(cached_data) == beatmap_md5:
             return cached_data
 
-        # It has no rate limit, and has files that osu! no longer has.
-        beatmap_osu_file_data = await _fetch_from_nekoha(
-            beatmap_id,
-            beatmap_md5=beatmap_md5,
-        )
+        # Nekoha has no rate limit, and has files that osu! no longer has.
+        nekoha_data = await nekoha.fetch_osu_file_data(beatmap_id)
+        if nekoha_data is not None and hash_content(nekoha_data) == beatmap_md5:
+            beatmap_osu_file_data = nekoha_data
 
     if beatmap_osu_file_data is None:
         try:
