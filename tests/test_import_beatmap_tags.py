@@ -60,7 +60,8 @@ class FakeMirrors:
         self.nekoha_beatmapsets: dict[int, Beatmapset] = {}
         self.mino_search_pages: dict[int, list[list[Beatmapset]]] = {}
         self.mino_beatmapsets: dict[int, Beatmapset] = {}
-        self.failures: list[int] = []
+        # The status codes to fail with first, by path
+        self.failures: dict[str, list[int]] = {}
         self.requests: Counter[str] = Counter()
 
     def client(
@@ -75,8 +76,8 @@ class FakeMirrors:
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         self.requests[request.url.path] += 1
-        if self.failures:
-            return httpx.Response(self.failures.pop(0))
+        if self.failures.get(request.url.path):
+            return httpx.Response(self.failures[request.url.path].pop(0))
 
         params = request.url.params
         directory, _, name = request.url.path.rpartition("/")
@@ -147,19 +148,19 @@ class FetchVotesFromMirrorsTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_request_that_fails_is_sent_again(self) -> None:
         self.mirrors.nekoha_search_pages = [[{1: {15: 3}}]]
-        self.mirrors.failures = [502, 503]
+        self.mirrors.failures["/api/beatmapsets/search"] = [502, 503]
         self.assertEqual(await self.fetch((1, 10)), {1: {15: 3}})
 
     async def test_a_mirror_that_keeps_failing_ends_the_import(self) -> None:
-        self.mirrors.failures = [502, 502, 502]
-        with self.assertRaises(httpx.HTTPStatusError):
+        self.mirrors.failures["/api/v2/search"] = [502, 502, 502]
+        with self.assertRaises(ExceptionGroup):
             await self.fetch((1, 10))
 
-    async def test_a_rate_limit_ends_the_import_at_once(self) -> None:
-        self.mirrors.failures = [429]
-        with self.assertRaises(httpx.HTTPStatusError):
+    async def test_a_mirror_that_refuses_is_not_asked_again(self) -> None:
+        self.mirrors.failures["/api/v2/search"] = [429]
+        with self.assertRaises(ExceptionGroup):
             await self.fetch((1, 10))
-        self.assertEqual(self.mirrors.requests.total(), 1)
+        self.assertEqual(self.mirrors.requests["/api/v2/search"], 1)
 
 
 class TagStrengthTestCase(unittest.TestCase):

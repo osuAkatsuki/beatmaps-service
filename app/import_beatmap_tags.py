@@ -121,9 +121,14 @@ async def fetch_votes_from_mirrors(
             headers={"x-ratelimit-key": settings.MINO_INCREASED_RATELIMIT_KEY},
         ) as mino,
     ):
-        nekoha_votes = await fetch_votes_on_ranked_beatmaps_from_nekoha(nekoha)
-        mino_votes = await fetch_votes_on_ranked_beatmaps_from_mino(mino)
-        votes = mino_votes | nekoha_votes
+        async with asyncio.TaskGroup() as searches:
+            nekoha_search = searches.create_task(
+                fetch_votes_on_ranked_beatmaps_from_nekoha(nekoha),
+            )
+            mino_search = searches.create_task(
+                fetch_votes_on_ranked_beatmaps_from_mino(mino),
+            )
+        votes = mino_search.result() | nekoha_search.result()
 
         # Those are only what's ranked or loved on osu!, not what only is on Akatsuki.
         missing_ids = beatmapsets_without_known_votes(beatmaps, votes)
