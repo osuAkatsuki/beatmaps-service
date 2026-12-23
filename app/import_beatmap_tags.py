@@ -27,8 +27,8 @@ SECONDS_BEFORE_RETRIES = (2, 4)
 
 BEATMAPS_PER_TRANSACTION = 1_000
 
-# Nekoha has no rate limit, and its owner allows us to ask as much as we like.
-NEKOHA_CONCURRENT_REQUESTS = 24
+# The most that Nekoha answers at once
+NEKOHA_MAX_BEATMAPSETS_PER_REQUEST = 100
 
 # Mino allows 1,200 requests a minute, which the osu! client's downloads count towards too.
 MINO_SECONDS_BETWEEN_REQUESTS = 0.5
@@ -63,7 +63,7 @@ class MirroredBeatmapset(BaseModel):
     beatmaps: list[MirroredBeatmap]
 
 
-class NekohaSearchResponse(BaseModel):
+class NekohaBeatmapsetsResponse(BaseModel):
     beatmapsets: list[MirroredBeatmapset]
 
 
@@ -187,7 +187,9 @@ async def fetch_votes_on_ranked_beatmaps_from_nekoha(
             },
         )
         response.raise_for_status()
-        beatmapsets = NekohaSearchResponse.model_validate(response.json()).beatmapsets
+        beatmapsets = NekohaBeatmapsetsResponse.model_validate(
+            response.json(),
+        ).beatmapsets
         if not beatmapsets:
             return votes
         votes |= votes_by_beatmap(beatmapsets)
@@ -235,16 +237,17 @@ async def fetch_votes_on_beatmapsets_from_nekoha(
     nekoha: httpx.AsyncClient,
     beatmapset_ids: list[int],
 ) -> dict[int, Votes]:
-    request_slots = asyncio.Semaphore(NEKOHA_CONCURRENT_REQUESTS)
-
-    async def fetch(beatmapset_id: int) -> MirroredBeatmapset | None:
-        async with request_slots:
-            return await fetch_beatmapset(nekoha, f"/api/beatmapsets/{beatmapset_id}")
-
-    beatmapsets = await asyncio.gather(
-        *(fetch(beatmapset_id) for beatmapset_id in beatmapset_ids),
-    )
-    return votes_by_beatmap([b for b in beatmapsets if b is not None])
+    votes: dict[int, Votes] = {}
+    for start in range(0, len(beatmapset_ids), NEKOHA_MAX_BEATMAPSETS_PER_REQUEST):
+        batch = beatmapset_ids[start : start + NEKOHA_MAX_BEATMAPSETS_PER_REQUEST]
+        response = await get_with_retries(
+            nekoha,
+            f"/api/beatmapsets/{','.join(map(str, batch))}",
+        )
+        response.raise_for_status()
+        found = NekohaBeatmapsetsResponse.model_validate(response.json())
+        votes |= votes_by_beatmap(found.beatmapsets)
+    return votes
 
 
 async def fetch_votes_on_beatmapsets_from_mino(
@@ -253,22 +256,13 @@ async def fetch_votes_on_beatmapsets_from_mino(
 ) -> dict[int, Votes]:
     votes: dict[int, Votes] = {}
     for beatmapset_id in beatmapset_ids:
-        beatmapset = await fetch_beatmapset(mino, f"/api/v2/s/{beatmapset_id}")
-        if beatmapset is not None:
+        response = await get_with_retries(mino, f"/api/v2/s/{beatmapset_id}")
+        if response.status_code != httpx.codes.NOT_FOUND:
+            response.raise_for_status()
+            beatmapset = MirroredBeatmapset.model_validate(response.json())
             votes |= votes_by_beatmap([beatmapset])
         await asyncio.sleep(MINO_SECONDS_BETWEEN_REQUESTS)
     return votes
-
-
-async def fetch_beatmapset(
-    mirror: httpx.AsyncClient,
-    path: str,
-) -> MirroredBeatmapset | None:
-    response = await get_with_retries(mirror, path)
-    if response.status_code == httpx.codes.NOT_FOUND:
-        return None
-    response.raise_for_status()
-    return MirroredBeatmapset.model_validate(response.json())
 
 
 def mirror_client(
