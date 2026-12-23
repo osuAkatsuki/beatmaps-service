@@ -89,11 +89,21 @@ class FakeMirrors:
             index = int(params["offset"]) // int(params["limit"])
             return httpx.Response(200, json=page_at(pages, index))
 
-        is_nekoha = directory == "/api/beatmapsets"
-        beatmapsets = self.nekoha_beatmapsets if is_nekoha else self.mino_beatmapsets
-        if int(name) not in beatmapsets:
+        if directory == "/api/beatmapsets":
+            ids = [int(beatmapset_id) for beatmapset_id in name.split(",")]
+            if len(ids) > 100:
+                return httpx.Response(400)
+            found = [
+                self.nekoha_beatmapsets[n] for n in ids if n in self.nekoha_beatmapsets
+            ]
+            return httpx.Response(
+                200,
+                json={"beatmapsets": [as_json(b) for b in found]},
+            )
+
+        if int(name) not in self.mino_beatmapsets:
             return httpx.Response(404)
-        return httpx.Response(200, json=as_json(beatmapsets[int(name)]))
+        return httpx.Response(200, json=as_json(self.mino_beatmapsets[int(name)]))
 
 
 def page_at(pages: list[list[Beatmapset]], index: int) -> list[dict[str, Any]]:
@@ -133,8 +143,13 @@ class FetchVotesFromMirrorsTestCase(unittest.IsolatedAsyncioTestCase):
         self.mirrors.mino_beatmapsets = {30: {3: {17: 5}}}
         votes = await self.fetch((1, 10), (2, 20), (3, 30), (4, 40))
         self.assertEqual(votes, {1: {15: 3}, 2: {34: 4}, 3: {17: 5}})
-        self.assertNotIn("/api/beatmapsets/10", self.mirrors.requests)
+        self.assertIn("/api/beatmapsets/20,30,40", self.mirrors.requests)
         self.assertNotIn("/api/v2/s/20", self.mirrors.requests)
+
+    async def test_nekoha_is_asked_for_as_many_beatmapsets_as_it_allows(self) -> None:
+        self.mirrors.nekoha_beatmapsets = {n: {n: {15: 1}} for n in range(1, 251)}
+        votes = await self.fetch(*((n, n) for n in range(1, 251)))
+        self.assertEqual(len(votes), 250)
 
     async def test_mino_is_only_asked_for_the_most_played_by_id(self) -> None:
         self.mirrors.mino_beatmapsets = {10: {1: {15: 1}}, 20: {2: {15: 2}}}
