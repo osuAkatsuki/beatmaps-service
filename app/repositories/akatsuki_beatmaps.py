@@ -39,7 +39,8 @@ class AkatsukiBeatmap(BaseModel):
     playcount: int
     passcount: int
     rating: float
-    bancho_ranked_status: RankedStatus | None
+    bancho_ranked_status: RankedStatus
+    """NOT_SUBMITTED if osu! no longer has it."""
     count_circles: int | None
     count_spinners: int | None
     count_sliders: int | None
@@ -176,12 +177,7 @@ async def fetch_many(
     values: dict[str, object] = {"offset": offset, "limit": limit}
 
     if only_custom_ranked:
-        conditions.extend(
-            [
-                "bancho_ranked_status IS NOT NULL",
-                "ranked != bancho_ranked_status",
-            ],
-        )
+        conditions.append("ranked != bancho_ranked_status")
 
     if ranked is not None:
         _add_int_values_filter(
@@ -241,11 +237,7 @@ def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
         "playcount": beatmap.playcount,
         "passcount": beatmap.passcount,
         "rating": beatmap.rating,
-        "bancho_ranked_status": (
-            beatmap.bancho_ranked_status.value
-            if beatmap.bancho_ranked_status is not None
-            else None
-        ),
+        "bancho_ranked_status": beatmap.bancho_ranked_status.value,
         "count_circles": beatmap.count_circles,
         "count_spinners": beatmap.count_spinners,
         "count_sliders": beatmap.count_sliders,
