@@ -46,6 +46,16 @@ TTL_BY_OSU_API_STATUS = {
     4: timedelta(days=1),  # loved
 }
 
+OSU_API_STATUS_NAMES = {
+    -2: "graveyard",
+    -1: "wip",
+    0: "pending",
+    1: "ranked",
+    2: "approved",
+    3: "qualified",
+    4: "loved",
+}
+
 
 def osu_api_beatmap_data(
     beatmap_id: int,
@@ -58,7 +68,7 @@ def osu_api_beatmap_data(
         "difficulty_rating": 5.5,
         "id": beatmap_id,
         "mode": "osu",
-        "status": "ranked",
+        "status": OSU_API_STATUS_NAMES.get(ranked, "unknown"),
         "total_length": 120,
         "user_id": 2,
         "version": f"Difficulty {beatmap_id}",
@@ -115,7 +125,7 @@ def osu_api_beatmapset_data(
         "preview_url": "//b.ppy.sh/preview/1.mp3",
         "source": "",
         "spotlight": False,
-        "status": "ranked",
+        "status": OSU_API_STATUS_NAMES.get(ranked, "unknown"),
         "title": "Title",
         "title_unicode": "Title",
         "user_id": 2,
@@ -203,6 +213,105 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             )
             cache_patch.start()
             self.addCleanup(cache_patch.stop)
+
+        # Nekoha has nothing unless a test says so.
+        self.nekoha_beatmap = self.patch_lookup(
+            cheesegull_beatmaps.nekoha,
+            "fetch_beatmap",
+        )
+        self.nekoha_beatmapset = self.patch_lookup(
+            cheesegull_beatmaps.nekoha,
+            "fetch_beatmapset",
+        )
+
+    def patch_lookup(self, target: object, name: str) -> AsyncMock:
+        patcher = patch.object(target, name, AsyncMock(return_value=None))
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    async def test_osu_is_not_asked_about_settled_beatmaps_that_nekoha_has(
+        self,
+    ) -> None:
+        get_beatmap = self.patch_lookup(cheesegull_beatmaps.osu_api_v2, "get_beatmap")
+        get_beatmapset = self.patch_lookup(
+            cheesegull_beatmaps.osu_api_v2,
+            "get_beatmapset",
+        )
+        for status in (-2, 1, 2, 4):
+            with self.subTest(status=OSU_API_STATUS_NAMES[status]):
+                set_id, beatmap_id = 100 + status, 1000 + status
+                self.nekoha_beatmap.return_value = osu_api_beatmap(
+                    beatmap_id,
+                    ranked=status,
+                )
+                self.nekoha_beatmapset.return_value = osu_api_beatmapset(
+                    set_id,
+                    beatmap_ids=[beatmap_id],
+                    ranked=status,
+                )
+                beatmap = await fetch_beatmap(beatmap_id)
+                beatmapset = await fetch_beatmapset(set_id)
+
+                assert beatmap is not None and beatmapset is not None
+                self.assertEqual(beatmap.BeatmapID, beatmap_id)
+                self.assertEqual(beatmapset.RankedStatus, status)
+        get_beatmap.assert_not_awaited()
+        get_beatmapset.assert_not_awaited()
+
+    async def test_osu_is_asked_about_beatmaps_that_still_change(self) -> None:
+        get_beatmap = self.patch_lookup(cheesegull_beatmaps.osu_api_v2, "get_beatmap")
+        get_beatmapset = self.patch_lookup(
+            cheesegull_beatmaps.osu_api_v2,
+            "get_beatmapset",
+        )
+        for status in (-1, 0, 3):
+            with self.subTest(status=OSU_API_STATUS_NAMES[status]):
+                set_id, beatmap_id = 100 + status, 1000 + status
+                self.nekoha_beatmap.return_value = osu_api_beatmap(
+                    beatmap_id,
+                    ranked=status,
+                )
+                self.nekoha_beatmapset.return_value = osu_api_beatmapset(
+                    set_id,
+                    beatmap_ids=[beatmap_id],
+                    ranked=status,
+                )
+                get_beatmap.return_value = osu_api_beatmap(beatmap_id)
+                get_beatmapset.return_value = osu_api_beatmapset(
+                    set_id,
+                    beatmap_ids=[beatmap_id, 5],
+                )
+                await fetch_beatmap(beatmap_id)
+                beatmapset = await fetch_beatmapset(set_id)
+
+                get_beatmap.assert_awaited_with(beatmap_id)
+                assert beatmapset is not None
+                self.assertEqual(len(beatmapset.ChildrenBeatmaps), 2)
+
+    async def test_nekohas_copy_is_served_while_osu_cannot_be_asked(self) -> None:
+        self.nekoha_beatmap.return_value = osu_api_beatmap(10, ranked=0)
+        self.nekoha_beatmapset.return_value = osu_api_beatmapset(
+            1,
+            beatmap_ids=[10],
+            ranked=0,
+        )
+        with (
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmap",
+                AsyncMock(side_effect=OsuApiBackoffError),
+            ),
+            patch.object(
+                cheesegull_beatmaps.osu_api_v2,
+                "get_beatmapset",
+                AsyncMock(side_effect=OsuApiBackoffError),
+            ),
+        ):
+            beatmap = await fetch_beatmap(10)
+            beatmapset = await fetch_beatmapset(1)
+
+        assert beatmap is not None and beatmapset is not None
+        self.assertEqual(beatmapset.ChildrenBeatmaps, [beatmap])
 
     async def test_beatmap_backoff_does_not_fallback_to_mirrors(self) -> None:
         with (
