@@ -2,7 +2,7 @@ aiobotocore
 cryptography
 databases[aiomysql]
 fastapi
-fosu==0.11.0
+fosu @ git+https://github.com/cmyui/fast-osu-beatmap-parser@2c7937009a76df21ec87a4a4810e55eb1ee47cfd
 httpx
 python-dotenv
 python-json-logger
