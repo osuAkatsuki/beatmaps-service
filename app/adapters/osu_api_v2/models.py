@@ -269,3 +269,11 @@ class SortBy(StrEnum):
 class Extra(StrEnum):
     VIDEO = "video"
     STORYBOARD = "storyboard"
+
+
+class Tag(BaseModel):
+    """What players can say a beatmap is like, such as "skillset/tech"."""
+
+    id: int
+    name: str
+    description: str
