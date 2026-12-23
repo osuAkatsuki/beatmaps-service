@@ -4,6 +4,7 @@ import logging
 from app.adapters import aws_s3
 from app.adapters import osu_api_v1
 from app.adapters.osu_api_backoff import OsuApiBackoffError
+from app.adapters.osu_mirrors.backends import nekoha
 from app.repositories import akatsuki_beatmaps
 
 
@@ -28,47 +29,47 @@ def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     return "[General]" in text and "[Metadata]" in text
 
 
-async def _osu_file_cache_expired(
-    *,
-    beatmap_id: int,
-    beatmap_osu_file_data: bytes,
-) -> bool:
-    akatsuki_beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
-    return (
-        akatsuki_beatmap is None
-        or hash_content(beatmap_osu_file_data) != akatsuki_beatmap.beatmap_md5
-    )
+async def _fetch_from_nekoha(beatmap_id: int, *, beatmap_md5: str) -> bytes | None:
+    """The file, if Nekoha has this version of it."""
+    data = await nekoha.fetch_osu_file_data(beatmap_id)
+    if data is None or hash_content(data) != beatmap_md5:
+        return None
+    return data
 
 
 async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
-    beatmap_osu_file_data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
-    if beatmap_osu_file_data is not None:
-        if not await _osu_file_cache_expired(
-            beatmap_id=beatmap_id,
-            beatmap_osu_file_data=beatmap_osu_file_data,
-        ):
-            return beatmap_osu_file_data
+    """The beatmap's file, or None if there is none.
 
-        logging.info(
-            "Updating expired beatmap s3 osu file cache",
-            extra={"beatmap_id": beatmap_id},
-        )
+    Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
+    """
+    cached_data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
+    akatsuki_beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
+    beatmap_osu_file_data: bytes | None = None
+    if akatsuki_beatmap is not None:
+        beatmap_md5 = akatsuki_beatmap.beatmap_md5
+        if cached_data is not None and hash_content(cached_data) == beatmap_md5:
+            return cached_data
 
-    try:
-        fresh_beatmap_osu_file_data = await osu_api_v1.fetch_beatmap_osu_file_data(
+        # It has no rate limit, and has files that osu! no longer has.
+        beatmap_osu_file_data = await _fetch_from_nekoha(
             beatmap_id,
+            beatmap_md5=beatmap_md5,
         )
-    except OsuApiBackoffError:
-        if beatmap_osu_file_data is not None:
+
+    if beatmap_osu_file_data is None:
+        try:
+            beatmap_osu_file_data = await osu_api_v1.fetch_beatmap_osu_file_data(
+                beatmap_id,
+            )
+        except OsuApiBackoffError:
+            if cached_data is None:
+                raise
             logging.warning(
                 "Serving stale beatmap s3 osu file cache during osu! API backoff",
                 extra={"beatmap_id": beatmap_id},
             )
-            return beatmap_osu_file_data
+            return cached_data
 
-        return None
-
-    beatmap_osu_file_data = fresh_beatmap_osu_file_data
     if beatmap_osu_file_data is None:
         return None
 
