@@ -8,9 +8,16 @@ router = APIRouter(tags=["osu Files"])
 
 
 @router.get("/api/osu-api/v1/osu-files/{beatmap_id}")
-async def download_beatmap_osu_file(beatmap_id: int) -> Response:
+async def download_beatmap_osu_file(
+    beatmap_id: int,
+    *,
+    ask_osu: bool = True,
+) -> Response:
     try:
-        beatmap_osu_file_data = await osu_files.fetch_beatmap_osu_file_data(beatmap_id)
+        beatmap_osu_file_data = await osu_files.fetch_beatmap_osu_file_data(
+            beatmap_id,
+            ask_osu=ask_osu,
+        )
     except OsuApiBackoffError:
         # Not a 404, because the file may well exist.
         return Response(status_code=503)
