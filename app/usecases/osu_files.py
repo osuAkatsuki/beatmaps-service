@@ -29,8 +29,15 @@ def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     return "[General]" in text and "[Metadata]" in text
 
 
-async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
+async def fetch_beatmap_osu_file_data(
+    beatmap_id: int,
+    *,
+    ask_osu: bool,
+) -> bytes | None:
     """The beatmap's file, or None if there is none.
+
+    Without asking osu!, only our storage and Nekoha are looked at. That's for work on
+    many beatmaps at once, which would use up the requests that players need.
 
     Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
     """
@@ -48,6 +55,9 @@ async def fetch_beatmap_osu_file_data(beatmap_id: int) -> bytes | None:
             beatmap_osu_file_data = nekoha_data
 
     if beatmap_osu_file_data is None:
+        if not ask_osu:
+            return cached_data
+
         try:
             beatmap_osu_file_data = await osu_api_v1.fetch_beatmap_osu_file_data(
                 beatmap_id,

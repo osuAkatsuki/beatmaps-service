@@ -129,6 +129,10 @@ class RefreshKeepsCachedOsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         delete_object.assert_not_awaited()
 
 
+async def fetch_file(*, ask_osu: bool = True) -> bytes | None:
+    return await osu_files.fetch_beatmap_osu_file_data(1, ask_osu=ask_osu)
+
+
 class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
     """Beatmap 1 has the md5 of OSU_FILE, and no source has its file unless a test says so."""
 
@@ -158,7 +162,7 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         self.cached.return_value = OSU_FILE
 
-        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.assertEqual(await fetch_file(), OSU_FILE)
         self.nekoha.assert_not_awaited()
         self.osu.assert_not_awaited()
 
@@ -166,14 +170,14 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.cached.return_value = CHANGED_OSU_FILE
         self.osu.return_value = OSU_FILE
 
-        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.assertEqual(await fetch_file(), OSU_FILE)
         self.osu.assert_awaited_once()
         self.save.assert_awaited_once()
 
     async def test_does_not_ask_osu_for_a_file_that_nekoha_has(self) -> None:
         self.nekoha.return_value = OSU_FILE
 
-        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.assertEqual(await fetch_file(), OSU_FILE)
         self.osu.assert_not_awaited()
         self.save.assert_awaited_once()
 
@@ -181,13 +185,13 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.nekoha.return_value = CHANGED_OSU_FILE
         self.osu.return_value = OSU_FILE
 
-        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.assertEqual(await fetch_file(), OSU_FILE)
 
     async def test_asks_only_osu_for_a_beatmap_without_a_known_md5(self) -> None:
         self.beatmap.return_value = None
         self.osu.return_value = OSU_FILE
 
-        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.assertEqual(await fetch_file(), OSU_FILE)
         self.nekoha.assert_not_awaited()
 
     async def test_serves_the_old_file_while_osu_cannot_be_asked(self) -> None:
@@ -195,9 +199,20 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.osu.side_effect = OsuApiBackoffError()
 
         self.assertEqual(
-            await osu_files.fetch_beatmap_osu_file_data(1),
+            await fetch_file(),
             CHANGED_OSU_FILE,
         )
+
+    async def test_does_not_ask_osu_for_work_on_many_beatmaps(self) -> None:
+        self.osu.return_value = OSU_FILE
+        self.assertIsNone(await fetch_file(ask_osu=False))
+
+        response = await download_beatmap_osu_file(1, ask_osu=False)
+        self.assertEqual(response.status_code, 404)
+
+        self.nekoha.return_value = OSU_FILE
+        self.assertEqual(await fetch_file(ask_osu=False), OSU_FILE)
+        self.osu.assert_not_awaited()
 
     async def test_only_a_file_that_does_not_exist_is_not_found(self) -> None:
         response = await download_beatmap_osu_file(1)
