@@ -29,8 +29,15 @@ def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     return "[General]" in text and "[Metadata]" in text
 
 
-async def fetch_version(*, beatmap_id: int, beatmap_md5: str) -> bytes | None:
+async def fetch_version(
+    *,
+    beatmap_id: int,
+    beatmap_md5: str,
+    ask_osu: bool,
+) -> bytes | None:
     """The file of exactly this version of a beatmap, or None if nobody has it.
+
+    Without asking osu!, only our storage and Nekoha are looked at.
 
     Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
     """
@@ -40,6 +47,8 @@ async def fetch_version(*, beatmap_id: int, beatmap_md5: str) -> bytes | None:
     data = await nekoha.fetch_osu_file_data(beatmap_id)
     if data is not None and hash_content(data) == beatmap_md5:
         return data
+    if not ask_osu:
+        return None
     data = await osu_api_v1.fetch_beatmap_osu_file_data(beatmap_id)
     if data is not None and hash_content(data) == beatmap_md5:
         return data

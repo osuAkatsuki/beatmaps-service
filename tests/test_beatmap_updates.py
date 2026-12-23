@@ -31,6 +31,7 @@ from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
+from app.usecases.beatmap_measurements import Measurements
 from tests.test_osu_file_cache import make_cached_beatmap
 from tests.test_osu_file_cache import make_osu_api_beatmap
 
@@ -42,6 +43,8 @@ RANKED = RankedStatus.RANKED
 APPROVED = RankedStatus.APPROVED
 QUALIFIED = RankedStatus.QUALIFIED
 LOVED = RankedStatus.LOVED
+
+MEASURED = Measurements(max_combo=299, hit_length=118, total_length=128)
 
 OSU_API_STATUSES = {PENDING: 0, RANKED: 1, APPROVED: 2, QUALIFIED: 3, LOVED: 4}
 
@@ -69,6 +72,9 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             beatmap.diff_size = 7.0
             return beatmap
 
+        async def measure(osu_api_beatmap: object) -> Measurements:
+            return MEASURED
+
         async def fetch_saved(beatmap_id: int) -> AkatsukiBeatmap | None:
             return self.saved.model_copy() if self.saved else None
 
@@ -88,6 +94,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         repository = akatsuki_beatmaps.akatsuki_beatmaps
         for target, name, replacement in (
             (akatsuki_beatmaps.osu_api_v1, "fetch_one_beatmap", fetch_from_osu),
+            (akatsuki_beatmaps.beatmap_measurements, "measure", measure),
             (repository, "fetch_one_by_id", fetch_saved),
             (repository, "fetch_one_by_id_and_lock", fetch_saved),
             (repository, "fetch_one_by_md5", fetch_saved_version),
@@ -137,12 +144,6 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
 
-    async def test_both_lengths_are_saved(self) -> None:
-        self.save_old_version(RANKED, frozen=True)
-        await akatsuki_beatmaps.fetch_one_by_id(1)
-        assert self.saved is not None
-        self.assertEqual((self.saved.hit_length, self.saved.total_length), (120, 130))
-
     async def test_only_mania_maps_have_a_key_count(self) -> None:
         for mode, key_count in ((GameMode.MANIA, 7), (GameMode.OSU, None)):
             with self.subTest(mode):
@@ -160,6 +161,21 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         await akatsuki_beatmaps.fetch_one_by_id(1)
         assert self.saved is not None
         self.assertEqual(self.saved.ranked, LOVED)
+
+    async def test_what_was_measured_is_saved(self) -> None:
+        for saved in (None, make_cached_beatmap(OLD_VERSION)):
+            with self.subTest("new" if saved is None else "refreshed"):
+                self.saved = saved
+                await akatsuki_beatmaps.fetch_one_by_id(1)
+                assert self.saved is not None
+                self.assertEqual(
+                    (
+                        self.saved.max_combo,
+                        self.saved.hit_length,
+                        self.saved.total_length,
+                    ),
+                    MEASURED,
+                )
 
     async def test_a_new_beatmap_gets_the_status_from_osu(self) -> None:
         self.osu_status = LOVED

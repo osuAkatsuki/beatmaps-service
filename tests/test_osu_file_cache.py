@@ -34,6 +34,7 @@ from app.api.internal.v1.osu_api_v1 import download_beatmap_osu_file
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
 from app.usecases import osu_files
+from app.usecases.beatmap_measurements import Measurements
 
 OSU_FILE = b"""osu file format v14
 
@@ -93,7 +94,7 @@ def make_osu_api_beatmap(file_md5: str) -> osu_api_v1.Beatmap:
 def make_cached_beatmap(file_md5: str) -> AkatsukiBeatmap:
     beatmap = akatsuki_beatmaps._parse_akatsuki_beatmap_from_osu_api_v1_response(
         make_osu_api_beatmap(file_md5),
-        max_combo=300,
+        measurements=Measurements(max_combo=300, hit_length=120, total_length=130),
     )
     beatmap.latest_update = int(time.time()) - 2 * 24 * 60 * 60  # due a refresh
     return beatmap

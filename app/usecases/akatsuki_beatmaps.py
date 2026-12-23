@@ -12,8 +12,9 @@ from app.repositories import akatsuki_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmapSortBy
 from app.repositories.akatsuki_beatmaps import SortOrder
-from app.usecases import max_combos
+from app.usecases import beatmap_measurements
 from app.usecases import osu_files
+from app.usecases.beatmap_measurements import Measurements
 
 IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
 FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
@@ -22,7 +23,7 @@ FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVE
 def _parse_akatsuki_beatmap_from_osu_api_v1_response(
     osu_api_beatmap: osu_api_v1.Beatmap,
     *,
-    max_combo: int,
+    measurements: Measurements,
 ) -> AkatsukiBeatmap:
     filename = (
         ("{artist} - {title} ({creator}) [{version}].osu")
@@ -59,10 +60,10 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
         mode=osu_api_beatmap.mode,
         od=osu_api_beatmap.diff_overall,
         ar=osu_api_beatmap.diff_approach,
-        hit_length=osu_api_beatmap.hit_length,
-        total_length=osu_api_beatmap.total_length,
+        hit_length=measurements.hit_length,
+        total_length=measurements.total_length,
         latest_update=int(time.time()),
-        max_combo=max_combo,
+        max_combo=measurements.max_combo,
         bpm=round(osu_api_beatmap.bpm),
         file_name=filename,
         ranked_status_freezed=frozen,
@@ -108,7 +109,7 @@ async def _save_from_osu_api(
     """Saves what osu! says about a beatmap, and keeps what's ours if we already have it."""
     new_beatmap = _parse_akatsuki_beatmap_from_osu_api_v1_response(
         osu_api_beatmap,
-        max_combo=await max_combos.fetch_max_combo(osu_api_beatmap),
+        measurements=await beatmap_measurements.measure(osu_api_beatmap),
     )
     osu_status = new_beatmap.ranked
 
