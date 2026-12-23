@@ -29,6 +29,8 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app.adapters import osu_api_v1
+from app.adapters.osu_api_backoff import OsuApiBackoffError
+from app.api.internal.v1.osu_api_v1 import download_beatmap_osu_file
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
 from app.usecases import osu_files
@@ -127,66 +129,83 @@ class RefreshKeepsCachedOsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         delete_object.assert_not_awaited()
 
 
-class OsuFileCacheTestCase(unittest.IsolatedAsyncioTestCase):
-    async def test_serves_the_cached_file_without_the_osu_api_while_unchanged(
+class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
+    """Beatmap 1 has the md5 of OSU_FILE, and no source has its file unless a test says so."""
+
+    def setUp(self) -> None:
+        beatmap = make_cached_beatmap(hashlib.md5(OSU_FILE).hexdigest())
+        self.cached = self.patch(osu_files.aws_s3, "get_object_data", None)
+        self.beatmap = self.patch(
+            osu_files.akatsuki_beatmaps,
+            "fetch_one_by_id",
+            beatmap,
+        )
+        self.nekoha = self.patch(osu_files.nekoha, "fetch_osu_file_data", None)
+        self.osu = self.patch(
+            osu_files.osu_api_v1,
+            "fetch_beatmap_osu_file_data",
+            None,
+        )
+        self.save = self.patch(osu_files.aws_s3, "save_object_data", None)
+
+    def patch(self, target: object, name: str, return_value: object) -> AsyncMock:
+        patcher = patch.object(target, name, AsyncMock(return_value=return_value))
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    async def test_serves_the_cached_file_without_asking_anyone_while_unchanged(
         self,
     ) -> None:
-        with (
-            patch.object(
-                osu_files.aws_s3,
-                "get_object_data",
-                AsyncMock(return_value=OSU_FILE),
-            ),
-            patch.object(
-                osu_files.akatsuki_beatmaps,
-                "fetch_one_by_id",
-                AsyncMock(
-                    return_value=make_cached_beatmap(hashlib.md5(OSU_FILE).hexdigest()),
-                ),
-            ),
-            patch.object(
-                osu_files.osu_api_v1,
-                "fetch_beatmap_osu_file_data",
-                AsyncMock(),
-            ) as osu_api_fetch,
-        ):
-            data = await osu_files.fetch_beatmap_osu_file_data(1)
+        self.cached.return_value = OSU_FILE
 
-        self.assertEqual(data, OSU_FILE)
-        osu_api_fetch.assert_not_awaited()
+        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.nekoha.assert_not_awaited()
+        self.osu.assert_not_awaited()
 
     async def test_downloads_the_file_again_once_its_md5_changed(self) -> None:
-        with (
-            patch.object(
-                osu_files.aws_s3,
-                "get_object_data",
-                AsyncMock(return_value=OSU_FILE),
-            ),
-            patch.object(
-                osu_files.akatsuki_beatmaps,
-                "fetch_one_by_id",
-                AsyncMock(
-                    return_value=make_cached_beatmap(
-                        hashlib.md5(CHANGED_OSU_FILE).hexdigest(),
-                    ),
-                ),
-            ),
-            patch.object(
-                osu_files.osu_api_v1,
-                "fetch_beatmap_osu_file_data",
-                AsyncMock(return_value=CHANGED_OSU_FILE),
-            ) as osu_api_fetch,
-            patch.object(
-                osu_files.aws_s3,
-                "save_object_data",
-                AsyncMock(),
-            ) as save_object_data,
-        ):
-            data = await osu_files.fetch_beatmap_osu_file_data(1)
+        self.cached.return_value = CHANGED_OSU_FILE
+        self.osu.return_value = OSU_FILE
 
-        self.assertEqual(data, CHANGED_OSU_FILE)
-        osu_api_fetch.assert_awaited_once()
-        save_object_data.assert_awaited_once()
+        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.osu.assert_awaited_once()
+        self.save.assert_awaited_once()
+
+    async def test_does_not_ask_osu_for_a_file_that_nekoha_has(self) -> None:
+        self.nekoha.return_value = OSU_FILE
+
+        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.osu.assert_not_awaited()
+        self.save.assert_awaited_once()
+
+    async def test_asks_osu_when_nekoha_has_another_version(self) -> None:
+        self.nekoha.return_value = CHANGED_OSU_FILE
+        self.osu.return_value = OSU_FILE
+
+        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+
+    async def test_asks_only_osu_for_a_beatmap_without_a_known_md5(self) -> None:
+        self.beatmap.return_value = None
+        self.osu.return_value = OSU_FILE
+
+        self.assertEqual(await osu_files.fetch_beatmap_osu_file_data(1), OSU_FILE)
+        self.nekoha.assert_not_awaited()
+
+    async def test_serves_the_old_file_while_osu_cannot_be_asked(self) -> None:
+        self.cached.return_value = CHANGED_OSU_FILE
+        self.osu.side_effect = OsuApiBackoffError()
+
+        self.assertEqual(
+            await osu_files.fetch_beatmap_osu_file_data(1),
+            CHANGED_OSU_FILE,
+        )
+
+    async def test_only_a_file_that_does_not_exist_is_not_found(self) -> None:
+        response = await download_beatmap_osu_file(1)
+        self.assertEqual(response.status_code, 404)
+
+        self.osu.side_effect = OsuApiBackoffError()
+        response = await download_beatmap_osu_file(1)
+        self.assertEqual(response.status_code, 503)
 
 
 if __name__ == "__main__":
