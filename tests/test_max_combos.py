@@ -106,7 +106,7 @@ class MaxComboTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_it_is_never_guessed(self) -> None:
         too_extreme = OSU_FILE.replace(
-            b"SliderTickRate:1", b"SliderTickRate:4"
+            b"SliderTickRate:1", b"SliderTickRate:4",
         ).replace(
             b"L|300:100,1,200",
             b"L|300:100,9000,99999",
