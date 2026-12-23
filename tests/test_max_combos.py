@@ -105,12 +105,8 @@ class MaxComboTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await max_combos.fetch_max_combo(beatmap), 0)
 
     async def test_it_is_never_guessed(self) -> None:
-        too_extreme = OSU_FILE.replace(
-            b"SliderTickRate:1", b"SliderTickRate:4",
-        ).replace(
-            b"L|300:100,1,200",
-            b"L|300:100,9000,99999",
-        )
+        # 9,000 times across the slider, with more than 100 ticks each time
+        too_extreme = OSU_FILE.replace(b"L|300:100,1,200", b"L|300:100,9000,99999")
         for name, file, file_md5 in (
             ("no file", None, "a" * 32),
             ("other version", OSU_FILE, "a" * 32),
