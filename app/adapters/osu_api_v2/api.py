@@ -17,6 +17,7 @@ from app.adapters.osu_api_v2.models import GeneralSetting
 from app.adapters.osu_api_v2.models import GenreId
 from app.adapters.osu_api_v2.models import LanguageId
 from app.adapters.osu_api_v2.models import SortBy
+from app.adapters.osu_api_v2.models import Tag
 from app.common_models import GameMode
 
 OSU_API_V2_TOKEN_ENDPOINT = "https://osu.ppy.sh/oauth/token"
@@ -188,4 +189,27 @@ async def search_beatmapsets(
                 "osu_api_response_data": osu_api_response_data,
             },
         )
+        raise
+
+
+async def get_tags() -> list[Tag]:
+    osu_api_v2_backoff.raise_if_unavailable(upstream="osu! API v2")
+
+    endpoint = "tags"
+    try:
+        response = await osu_api_v2_http_client.get("tags")
+        osu_api_v2_backoff.apply_if_rate_limited(
+            response,
+            upstream="osu! API v2",
+            endpoint=endpoint,
+        )
+        response.raise_for_status()
+        tags = [Tag(**tag) for tag in response.json()["tags"]]
+        osu_api_v2_backoff.record_success(upstream="osu! API v2", endpoint=endpoint)
+        return tags
+    except OsuApiBackoffError:
+        raise
+    except Exception:
+        osu_api_v2_backoff.record_failure(upstream="osu! API v2", endpoint=endpoint)
+        logging.exception("Failed to fetch tags from osu! API v2")
         raise
