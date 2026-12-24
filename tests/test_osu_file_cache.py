@@ -168,6 +168,24 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.nekoha.assert_not_awaited()
         self.osu.assert_not_awaited()
 
+    async def test_finds_files_that_are_only_in_the_old_folder(self) -> None:
+        async def only_in_the_old_folder(key: str) -> bytes | None:
+            return OSU_FILE if key == "beatmaps/1.osu" else None
+
+        self.cached.side_effect = only_in_the_old_folder
+
+        self.assertEqual(await fetch_file(), OSU_FILE)
+        self.assertEqual(
+            await osu_files.fetch_version(
+                beatmap_id=1,
+                beatmap_md5=hashlib.md5(OSU_FILE).hexdigest(),
+                ask_osu=True,
+            ),
+            OSU_FILE,
+        )
+        self.nekoha.assert_not_awaited()
+        self.osu.assert_not_awaited()
+
     async def test_downloads_the_file_again_once_its_md5_changed(self) -> None:
         self.cached.return_value = CHANGED_OSU_FILE
         self.osu.return_value = OSU_FILE

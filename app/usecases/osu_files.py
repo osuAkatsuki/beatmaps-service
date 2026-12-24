@@ -17,6 +17,14 @@ def osu_file_key(beatmap_id: int) -> str:
     return f"/beatmaps/{beatmap_id}.osu"
 
 
+def old_osu_file_key(beatmap_id: int) -> str:
+    """Where files were stored until July 2024. Most are still only there.
+
+    The leading slash makes it another folder. Nothing is saved to this one anymore.
+    """
+    return f"beatmaps/{beatmap_id}.osu"
+
+
 def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
     if not beatmap_osu_file_data:
         return False
@@ -41,9 +49,10 @@ async def fetch_version(
 
     Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
     """
-    data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
-    if data is not None and hash_content(data) == beatmap_md5:
-        return data
+    for key in (osu_file_key(beatmap_id), old_osu_file_key(beatmap_id)):
+        data = await aws_s3.get_object_data(key)
+        if data is not None and hash_content(data) == beatmap_md5:
+            return data
     data = await nekoha.fetch_osu_file_data(beatmap_id)
     if data is not None and hash_content(data) == beatmap_md5:
         return data
@@ -74,6 +83,10 @@ async def fetch_beatmap_osu_file_data(
         beatmap_md5 = akatsuki_beatmap.beatmap_md5
         if cached_data is not None and hash_content(cached_data) == beatmap_md5:
             return cached_data
+
+        old_data = await aws_s3.get_object_data(old_osu_file_key(beatmap_id))
+        if old_data is not None and hash_content(old_data) == beatmap_md5:
+            return old_data
 
         # Nekoha has no rate limit, and has files that osu! no longer has.
         nekoha_data = await nekoha.fetch_osu_file_data(beatmap_id)
