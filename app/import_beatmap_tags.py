@@ -55,8 +55,8 @@ class MirroredTagVotes(BaseModel):
 
 class MirroredBeatmap(BaseModel):
     id: int
-    # None if the mirror hasn't copied them, unlike for a beatmap without votes
-    top_tag_ids: list[MirroredTagVotes] | None
+    # None, or left out, if the mirror hasn't copied them, unlike for a beatmap without votes
+    top_tag_ids: list[MirroredTagVotes] | None = None
 
 
 class MirroredBeatmapset(BaseModel):
