@@ -29,6 +29,7 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app import import_beatmap_tags
+from app.import_beatmap_tags import MirroredBeatmapset
 from app.import_beatmap_tags import SearchableBeatmap
 from app.import_beatmap_tags import Votes
 
@@ -176,6 +177,12 @@ class FetchVotesFromMirrorsTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExceptionGroup):
             await self.fetch((1, 10))
         self.assertEqual(self.mirrors.requests["/api/v2/search"], 1)
+
+
+class VotesByBeatmapTestCase(unittest.TestCase):
+    def test_a_mirror_can_leave_out_votes_that_it_does_not_know(self) -> None:
+        beatmapset = MirroredBeatmapset.model_validate({"beatmaps": [{"id": 1}]})
+        self.assertEqual(import_beatmap_tags.votes_by_beatmap([beatmapset]), {})
 
 
 class TagStrengthTestCase(unittest.TestCase):
