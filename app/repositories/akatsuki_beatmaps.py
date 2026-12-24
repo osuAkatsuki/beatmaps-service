@@ -33,8 +33,8 @@ class AkatsukiBeatmap(BaseModel):
     max_combo: int
     hit_length: int
     """Seconds from the first object to the last, without the breaks."""
-    total_length: int | None
-    """Seconds from the start of the song to the last object. None if it isn't filled in yet."""
+    total_length: int
+    """Seconds from the start of the song to the last object."""
     bpm: int
     ranked: RankedStatus
     latest_update: int
