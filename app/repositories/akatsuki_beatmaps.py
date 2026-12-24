@@ -34,7 +34,7 @@ class AkatsukiBeatmap(BaseModel):
     hit_length: int
     """Seconds from the first object to the last, without the breaks."""
     total_length: int
-    """Seconds from the start of the song to the last object. None if it isn't filled in yet."""
+    """Seconds from the start of the song to the last object."""
     bpm: int
     ranked: RankedStatus
     latest_update: int
