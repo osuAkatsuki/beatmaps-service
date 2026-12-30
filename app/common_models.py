@@ -15,12 +15,12 @@ class RankedStatus(IntEnum):
     LOVED = 5
 
     def refresh_interval(self) -> timedelta:
-        """How long data fetched from osu! for a beatmap with this status
+        """How long data fetched from osu! for a beatmap with this status there
         is used before it is fetched again."""
         match self:
             case RankedStatus.QUALIFIED:
-                return timedelta(minutes=30)
-            case RankedStatus.PENDING:
+                return timedelta(minutes=15)
+            case RankedStatus.PENDING | RankedStatus.NOT_SUBMITTED:
                 return timedelta(hours=1)
             case RankedStatus.LOVED:
                 # loved maps can *technically* be updated

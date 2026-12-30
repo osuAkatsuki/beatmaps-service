@@ -253,15 +253,14 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             (APPROVED, APPROVED, 30 * day),
             (LOVED, LOVED, 30 * day),
             (RANKED, LOVED, 30 * day),
-            (QUALIFIED, QUALIFIED, 30 * minute),
+            (QUALIFIED, QUALIFIED, 15 * minute),
             (PENDING, PENDING, hour),
-            # Only ranked or loved here
-            (RANKED, PENDING, day),
-            (LOVED, PENDING, day),
-            (RANKED, QUALIFIED, day),
-            (RANKED, RankedStatus.NOT_SUBMITTED, day),
-            # The status here is about to become osu!'s
-            (PENDING, RANKED, hour),
+            # Only osu!'s status counts
+            (RANKED, PENDING, hour),
+            (LOVED, PENDING, hour),
+            (RANKED, QUALIFIED, 15 * minute),
+            (RANKED, RankedStatus.NOT_SUBMITTED, hour),
+            (PENDING, RANKED, 30 * day),
         ):
             for age, is_asked in ((seconds - 10, False), (seconds + 10, True)):
                 with self.subTest(ours=ours.name, osus=osus.name, age=age):
