@@ -42,12 +42,12 @@ from app.usecases import cheesegull_beatmaps
 
 OSU_API_RANKED = 1
 TTL_BY_OSU_API_STATUS = {
-    -2: timedelta(minutes=10),  # graveyard
-    -1: timedelta(minutes=10),  # wip
-    0: timedelta(minutes=10),  # pending
+    -2: timedelta(hours=1),  # graveyard
+    -1: timedelta(hours=1),  # wip
+    0: timedelta(hours=1),  # pending
     1: timedelta(days=1),  # ranked
     2: timedelta(days=1),  # approved
-    3: timedelta(minutes=5),  # qualified
+    3: timedelta(minutes=30),  # qualified
     4: timedelta(days=1),  # loved
 }
 
@@ -542,7 +542,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             mock_time.monotonic.return_value = started_at
             await fetch_beatmapset(1)
 
-            mock_time.monotonic.return_value = started_at + 10 * 60
+            mock_time.monotonic.return_value = started_at + 60 * 60
             await fetch_beatmap(11)
             await fetch_beatmapset(1)
 

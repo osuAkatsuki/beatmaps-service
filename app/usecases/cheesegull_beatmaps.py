@@ -98,8 +98,14 @@ def get_osu_api_v2_search_ranked_status(
     return search_ranked_status
 
 
+MAX_CACHE_TTL = timedelta(days=1)  # Play counts and favourites keep changing
+
+
 def _cache_ttl(osu_api_ranked_status: int) -> timedelta:
-    return RankedStatus.from_osu_api(osu_api_ranked_status).refresh_interval()
+    refresh_interval = RankedStatus.from_osu_api(
+        osu_api_ranked_status,
+    ).refresh_interval()
+    return min(refresh_interval, MAX_CACHE_TTL)
 
 
 def _beatmapset_cache_ttl(osu_api_beatmapset: BeatmapsetExtended) -> timedelta:

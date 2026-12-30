@@ -1,4 +1,5 @@
 from datetime import datetime
+from datetime import timedelta
 from enum import Enum
 
 from databases.interfaces import Record
@@ -7,6 +8,8 @@ from pydantic import BaseModel
 from app import state
 from app.common_models import GameMode
 from app.common_models import RankedStatus
+
+SETTLED_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
 
 
 class AkatsukiBeatmapSortBy(str, Enum):
@@ -55,7 +58,15 @@ class AkatsukiBeatmap(BaseModel):
     @property
     def deserves_update(self) -> bool:
         last_updated = datetime.fromtimestamp(self.latest_update)
-        return last_updated <= (datetime.now() - self.ranked.refresh_interval())
+        return last_updated <= (datetime.now() - self._refresh_interval)
+
+    @property
+    def _refresh_interval(self) -> timedelta:
+        interval = self.ranked.refresh_interval()
+        if self.bancho_ranked_status in SETTLED_STATUSES:
+            return interval
+        # Its mapper can still change it, even if it's ranked or loved here.
+        return min(interval, timedelta(days=1))
 
     @property
     def url(self) -> str:
