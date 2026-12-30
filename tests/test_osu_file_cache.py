@@ -101,7 +101,7 @@ def make_cached_beatmap(file_md5: str) -> AkatsukiBeatmap:
         make_osu_api_beatmap(file_md5),
         measurements=Measurements(max_combo=300, hit_length=120, total_length=130),
     )
-    beatmap.latest_update = int(time.time()) - 2 * 24 * 60 * 60  # due a refresh
+    beatmap.latest_update = int(time.time()) - 60 * 24 * 60 * 60  # due a refresh
     return beatmap
 
 

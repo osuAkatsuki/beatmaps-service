@@ -55,7 +55,8 @@ class AkatsukiBeatmap(BaseModel):
     @property
     def deserves_update(self) -> bool:
         last_updated = datetime.fromtimestamp(self.latest_update)
-        return last_updated <= (datetime.now() - self.ranked.refresh_interval())
+        refresh_interval = self.bancho_ranked_status.refresh_interval()
+        return last_updated <= (datetime.now() - refresh_interval)
 
     @property
     def url(self) -> str:

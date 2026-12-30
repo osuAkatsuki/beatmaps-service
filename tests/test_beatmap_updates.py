@@ -1,5 +1,6 @@
 import contextlib
 import os
+import time
 import unittest
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -244,6 +245,32 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 await akatsuki_beatmaps.fetch_one_by_id(1)
                 assert self.saved is not None
                 self.assertEqual(self.saved.ranked, expected)
+
+    async def test_osu_is_asked_again_once_our_copy_is_old_enough(self) -> None:
+        minute, hour, day = 60, 60 * 60, 24 * 60 * 60
+        for ours, osus, seconds in (
+            (RANKED, RANKED, 30 * day),
+            (APPROVED, APPROVED, 30 * day),
+            (LOVED, LOVED, 30 * day),
+            (RANKED, LOVED, 30 * day),
+            (QUALIFIED, QUALIFIED, 15 * minute),
+            (PENDING, PENDING, hour),
+            # Only osu!'s status counts
+            (RANKED, PENDING, hour),
+            (LOVED, PENDING, hour),
+            (RANKED, QUALIFIED, 15 * minute),
+            (RANKED, RankedStatus.NOT_SUBMITTED, hour),
+            (PENDING, RANKED, 30 * day),
+        ):
+            for age, is_asked in ((seconds - 10, False), (seconds + 10, True)):
+                with self.subTest(ours=ours.name, osus=osus.name, age=age):
+                    self.save_old_version(ours, frozen=True)
+                    assert self.saved is not None
+                    self.saved.bancho_ranked_status = osus
+                    self.saved.latest_update = int(time.time()) - age
+                    self.while_waiting_for_osu.reset_mock()
+                    await akatsuki_beatmaps.fetch_one_by_id(1)
+                    self.assertEqual(self.while_waiting_for_osu.called, is_asked)
 
     async def test_osu_is_asked_only_once_a_day_about_a_beatmap_it_does_not_have(
         self,

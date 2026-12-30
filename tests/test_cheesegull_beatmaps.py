@@ -42,13 +42,13 @@ from app.usecases import cheesegull_beatmaps
 
 OSU_API_RANKED = 1
 TTL_BY_OSU_API_STATUS = {
-    -2: timedelta(minutes=10),  # graveyard
-    -1: timedelta(minutes=10),  # wip
-    0: timedelta(minutes=10),  # pending
-    1: timedelta(days=1),  # ranked
-    2: timedelta(days=1),  # approved
-    3: timedelta(minutes=5),  # qualified
-    4: timedelta(days=1),  # loved
+    -2: timedelta(hours=1),  # graveyard
+    -1: timedelta(hours=1),  # wip
+    0: timedelta(hours=1),  # pending
+    1: timedelta(days=30),  # ranked
+    2: timedelta(days=30),  # approved
+    3: timedelta(minutes=15),  # qualified
+    4: timedelta(days=30),  # loved
 }
 
 OSU_API_STATUS_NAMES = {
@@ -513,7 +513,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
                     get_beatmap.assert_not_awaited()
 
                     mock_time.monotonic.return_value = (
-                        started_at + 2 * ttl.total_seconds()
+                        started_at + 2 * ttl.total_seconds() + 1
                     )
                     await fetch_beatmap(beatmap_id)
                     get_beatmap.assert_awaited_once()
@@ -542,7 +542,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             mock_time.monotonic.return_value = started_at
             await fetch_beatmapset(1)
 
-            mock_time.monotonic.return_value = started_at + 10 * 60
+            mock_time.monotonic.return_value = started_at + 60 * 60
             await fetch_beatmap(11)
             await fetch_beatmapset(1)
 
@@ -584,7 +584,7 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         started_at = time.monotonic()
-        ranked_ttl_seconds = timedelta(days=1).total_seconds()
+        ranked_ttl_seconds = timedelta(days=30).total_seconds()
 
         with (
             patch("app.expiring_lru_cache.time") as mock_time,
