@@ -2,6 +2,7 @@ import contextlib
 import os
 import unittest
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -17,6 +18,11 @@ os.environ.setdefault("DB_PASS", "test")
 os.environ.setdefault("DB_HOST", "127.0.0.1")
 os.environ.setdefault("DB_PORT", "3306")
 os.environ.setdefault("DB_NAME", "test")
+os.environ.setdefault("REDIS_HOST", "127.0.0.1")
+os.environ.setdefault("REDIS_PORT", "6379")
+os.environ.setdefault("REDIS_DB", "0")
+os.environ.setdefault("REDIS_USER", "default")
+os.environ.setdefault("REDIS_PASS", "")
 os.environ.setdefault("AWS_S3_ENDPOINT_URL", "test")
 os.environ.setdefault("AWS_S3_REGION_NAME", "test")
 os.environ.setdefault("AWS_S3_BUCKET_NAME", "test")
@@ -26,7 +32,12 @@ os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
 os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
+from redis.exceptions import ConnectionError
+from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError
+
 from app import state
+from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
@@ -37,6 +48,7 @@ from tests.test_osu_file_cache import make_osu_api_beatmap
 
 OLD_VERSION = "a" * 32
 NEW_VERSION = "b" * 32
+UNKNOWN_VERSION = "c" * 32
 
 PENDING = RankedStatus.PENDING
 RANKED = RankedStatus.RANKED
@@ -47,6 +59,24 @@ LOVED = RankedStatus.LOVED
 MEASURED = Measurements(max_combo=299, hit_length=118, total_length=128)
 
 OSU_API_STATUSES = {PENDING: 0, RANKED: 1, APPROVED: 2, QUALIFIED: 3, LOVED: 4}
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.expiries: dict[str, timedelta] = {}
+        self.failure: RedisError | None = None
+
+    async def exists(self, key: str) -> int:
+        self._raise_if_failing()
+        return int(key in self.expiries)
+
+    async def set(self, key: str, value: int, *, ex: timedelta) -> None:
+        self._raise_if_failing()
+        self.expiries[key] = ex
+
+    def _raise_if_failing(self) -> None:
+        if self.failure is not None:
+            raise self.failure
 
 
 class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
@@ -105,14 +135,14 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             patcher = patch.object(target, name, replacement)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(
-            state,
-            "database",
-            Mock(transaction=transaction),
-            create=True,
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.redis = FakeRedis()
+        for name, replacement in (
+            ("database", Mock(transaction=transaction)),
+            ("redis", self.redis),
+        ):
+            patcher = patch.object(state, name, replacement, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def save_old_version(self, status: RankedStatus, *, frozen: bool) -> None:
         self.saved = make_cached_beatmap(OLD_VERSION)
@@ -214,3 +244,50 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 await akatsuki_beatmaps.fetch_one_by_id(1)
                 assert self.saved is not None
                 self.assertEqual(self.saved.ranked, expected)
+
+    async def test_osu_is_asked_only_once_a_day_about_a_beatmap_it_does_not_have(
+        self,
+    ) -> None:
+        for _ in range(3):
+            found = await akatsuki_beatmaps.fetch_one_by_md5(UNKNOWN_VERSION)
+            self.assertIsNone(found)
+        self.while_waiting_for_osu.assert_called_once()
+        self.assertEqual(list(self.redis.expiries.values()), [timedelta(days=1)])
+
+    async def test_a_beatmap_is_found_as_soon_as_we_have_it(self) -> None:
+        self.osu_version = "a" * 32
+        self.assertIsNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
+
+        # It's uploaded, and somebody opens it by its id.
+        self.osu_version = NEW_VERSION
+        await akatsuki_beatmaps.fetch_one_by_id(1)
+        self.assertIsNotNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
+
+    async def test_nothing_is_remembered_while_osu_cannot_be_asked(self) -> None:
+        self.while_waiting_for_osu.side_effect = OsuApiBackoffError("rate limited")
+        self.assertIsNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
+        self.assertEqual(self.redis.expiries, {})
+
+        self.while_waiting_for_osu.side_effect = None
+        self.assertIsNotNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
+
+    async def test_beatmaps_are_found_without_redis(self) -> None:
+        for failure in (ConnectionError(), TimeoutError()):
+            with self.subTest(failure), self.assertLogs(level="WARNING"):
+                self.saved = None
+                self.redis.failure = failure
+                self.assertIsNone(
+                    await akatsuki_beatmaps.fetch_one_by_md5(UNKNOWN_VERSION),
+                )
+                self.assertIsNotNone(
+                    await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION),
+                )
+
+    async def test_text_that_is_not_an_md5_is_neither_asked_about_nor_remembered(
+        self,
+    ) -> None:
+        for text in ("", "c" * 31, "c" * 60_000, "../" + "c" * 29):
+            with self.subTest(length=len(text)):
+                self.assertIsNone(await akatsuki_beatmaps.fetch_one_by_md5(text))
+        self.while_waiting_for_osu.assert_not_called()
+        self.assertEqual(self.redis.expiries, {})

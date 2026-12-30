@@ -7,6 +7,9 @@ from databases import Database
 from fastapi import FastAPI
 from fastapi import Request
 from fastapi import Response
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from starlette.middleware.base import RequestResponseEndpoint
 
 from app import logger
@@ -14,6 +17,8 @@ from app import settings
 from app import state
 from app.adapters import mysql
 from app.api import api_router
+
+REDIS_TIMEOUT_SECONDS = 0.25  # Players wait for it, and it can be done without
 
 
 @asynccontextmanager
@@ -33,6 +38,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     yield
     await state.s3_client.__aexit__(None, None, None)
+    await state.redis.aclose()
     await state.database.disconnect()
 
 
@@ -53,6 +59,20 @@ def init_middleware(app: FastAPI) -> FastAPI:
             logging.exception("Exception in ASGI application")
             return Response(status_code=500)
 
+    return app
+
+
+def init_redis(app: FastAPI) -> FastAPI:
+    state.redis = Redis(
+        host=settings.REDIS_HOST,
+        port=settings.REDIS_PORT,
+        db=settings.REDIS_DB,
+        username=settings.REDIS_USER,
+        password=settings.REDIS_PASS,
+        socket_connect_timeout=REDIS_TIMEOUT_SECONDS,
+        socket_timeout=REDIS_TIMEOUT_SECONDS,
+        retry=Retry(NoBackoff(), retries=0),
+    )
     return app
 
 
@@ -81,6 +101,7 @@ def init_api() -> FastAPI:
     app = init_routes(app)
     app = init_middleware(app)
     app = init_db(app)
+    app = init_redis(app)
     return app
 
 
