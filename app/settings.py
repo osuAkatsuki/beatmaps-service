@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -32,11 +33,7 @@ REDIS_DB = int(os.environ["REDIS_DB"])
 REDIS_USER = os.environ["REDIS_USER"]
 REDIS_PASS = os.environ["REDIS_PASS"]
 
-AWS_S3_ENDPOINT_URL = os.environ["AWS_S3_ENDPOINT_URL"]
-AWS_S3_REGION_NAME = os.environ["AWS_S3_REGION_NAME"]
-AWS_S3_BUCKET_NAME = os.environ["AWS_S3_BUCKET_NAME"]
-AWS_S3_ACCESS_KEY_ID = os.environ["AWS_S3_ACCESS_KEY_ID"]
-AWS_S3_SECRET_ACCESS_KEY = os.environ["AWS_S3_SECRET_ACCESS_KEY"]
+OSU_FILES_DIR = Path(os.environ["OSU_FILES_DIR"])
 
 DISCORD_BEATMAP_UPDATES_WEBHOOK_URL = os.environ["DISCORD_BEATMAP_UPDATES_WEBHOOK_URL"]
 

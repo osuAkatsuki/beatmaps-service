@@ -25,8 +25,6 @@ fi
 
 if [[ $APP_COMPONENT == "api" ]]; then
   exec /scripts/run-api.sh
-elif [[ $APP_COMPONENT == "sync_osu_files" ]]; then
-  exec python -m app.sync_osu_files
 elif [[ $APP_COMPONENT == "import_beatmap_tags" ]]; then
   exec python -m app.import_beatmap_tags
 else

@@ -1,4 +1,2 @@
 mypy
-types-aiobotocore[s3]
-types-jmespath
 types-pyyaml

@@ -1,28 +1,15 @@
 import hashlib
 import logging
 
-from app.adapters import aws_s3
 from app.adapters import osu_api_v1
 from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.adapters.osu_mirrors.backends import nekoha
 from app.repositories import akatsuki_beatmaps
+from app.repositories import stored_osu_files
 
 
 def hash_content(content: bytes) -> str:
     return hashlib.md5(content).hexdigest()
-
-
-def osu_file_key(beatmap_id: int) -> str:
-    """Where a beatmap's .osu file is stored in the bucket."""
-    return f"/beatmaps/{beatmap_id}.osu"
-
-
-def old_osu_file_key(beatmap_id: int) -> str:
-    """Where files were stored until July 2024. Most are still only there.
-
-    The leading slash makes it another folder. Nothing is saved to this one anymore.
-    """
-    return f"beatmaps/{beatmap_id}.osu"
 
 
 def _is_valid_osu_file_data(beatmap_osu_file_data: bytes) -> bool:
@@ -49,10 +36,9 @@ async def fetch_version(
 
     Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
     """
-    for key in (osu_file_key(beatmap_id), old_osu_file_key(beatmap_id)):
-        data = await aws_s3.get_object_data(key)
-        if data is not None and hash_content(data) == beatmap_md5:
-            return data
+    data = await stored_osu_files.fetch_one(beatmap_id)
+    if data is not None and hash_content(data) == beatmap_md5:
+        return data
     data = await nekoha.fetch_osu_file_data(beatmap_id)
     if data is not None and hash_content(data) == beatmap_md5:
         return data
@@ -76,17 +62,13 @@ async def fetch_beatmap_osu_file_data(
 
     Raises OsuApiBackoffError if osu! may have it, but can't be asked at the moment.
     """
-    cached_data = await aws_s3.get_object_data(osu_file_key(beatmap_id))
+    cached_data = await stored_osu_files.fetch_one(beatmap_id)
     akatsuki_beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
     beatmap_osu_file_data: bytes | None = None
     if akatsuki_beatmap is not None:
         beatmap_md5 = akatsuki_beatmap.beatmap_md5
         if cached_data is not None and hash_content(cached_data) == beatmap_md5:
             return cached_data
-
-        old_data = await aws_s3.get_object_data(old_osu_file_key(beatmap_id))
-        if old_data is not None and hash_content(old_data) == beatmap_md5:
-            return old_data
 
         # Nekoha has no rate limit, and has files that osu! no longer has.
         nekoha_data = await nekoha.fetch_osu_file_data(beatmap_id)
@@ -105,7 +87,7 @@ async def fetch_beatmap_osu_file_data(
             if cached_data is None:
                 raise
             logging.warning(
-                "Serving stale beatmap s3 osu file cache during osu! API backoff",
+                "Serving stale beatmap osu file cache during osu! API backoff",
                 extra={"beatmap_id": beatmap_id},
             )
             return cached_data
@@ -123,12 +105,9 @@ async def fetch_beatmap_osu_file_data(
         )
         return None
 
-    await aws_s3.save_object_data(
-        osu_file_key(beatmap_id),
-        beatmap_osu_file_data,
-    )
+    await stored_osu_files.save(beatmap_id, beatmap_osu_file_data)
     logging.info(
-        "Saved beatmap osu file to s3",
+        "Saved beatmap osu file",
         extra={"beatmap_id": beatmap_id},
     )
     # NOTE: this is a place where .osu files could become desynced
