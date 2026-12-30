@@ -21,11 +21,7 @@ os.environ.setdefault("REDIS_PORT", "6379")
 os.environ.setdefault("REDIS_DB", "0")
 os.environ.setdefault("REDIS_USER", "default")
 os.environ.setdefault("REDIS_PASS", "")
-os.environ.setdefault("AWS_S3_ENDPOINT_URL", "test")
-os.environ.setdefault("AWS_S3_REGION_NAME", "test")
-os.environ.setdefault("AWS_S3_BUCKET_NAME", "test")
-os.environ.setdefault("AWS_S3_ACCESS_KEY_ID", "test")
-os.environ.setdefault("AWS_S3_SECRET_ACCESS_KEY", "test")
+os.environ.setdefault("OSU_FILES_DIR", "/nonexistent")
 os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
 os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
@@ -96,7 +92,7 @@ class MeasureTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.sources = {}
         for module, name in (
-            (osu_files.aws_s3, "get_object_data"),
+            (osu_files.stored_osu_files, "fetch_one"),
             (osu_files.nekoha, "fetch_osu_file_data"),
             (osu_files.osu_api_v1, "fetch_beatmap_osu_file_data"),
         ):
@@ -105,7 +101,7 @@ class MeasureTestCase(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(patcher.stop)
 
     async def test_the_file_is_used_rather_than_what_osu_says(self) -> None:
-        self.sources["get_object_data"].return_value = OSU_FILE
+        self.sources["fetch_one"].return_value = OSU_FILE
         # The last object starts after 4 s, the first after 1 s, and the break takes 1 s.
         self.assertEqual(
             await beatmap_measurements.measure(beatmap_of(OSU_FILE)),
@@ -122,7 +118,7 @@ class MeasureTestCase(unittest.IsolatedAsyncioTestCase):
         osu.assert_not_awaited()
 
     async def test_what_osu_says_is_used_if_the_file_cannot_be_read(self) -> None:
-        self.sources["get_object_data"].return_value = TOO_EXTREME
+        self.sources["fetch_one"].return_value = TOO_EXTREME
         self.assertEqual(
             await beatmap_measurements.measure(beatmap_of(TOO_EXTREME)),
             FROM_OSU,
@@ -145,7 +141,7 @@ class MeasureTestCase(unittest.IsolatedAsyncioTestCase):
             ("only circles give combo", GameMode.TAIKO, OSU_FILE, 1),
         ):
             with self.subTest(name):
-                self.sources["get_object_data"].return_value = file
+                self.sources["fetch_one"].return_value = file
                 measured = await beatmap_measurements.measure(
                     beatmap_of(file, mode=mode),
                 )
@@ -153,7 +149,7 @@ class MeasureTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_slider_without_a_path_only_gives_combo_at_its_start(self) -> None:
         file = OSU_FILE.replace(b"L|300:100,1,200", b"L|300:100,1,-200")
-        self.sources["get_object_data"].return_value = file
+        self.sources["fetch_one"].return_value = file
         measured = await beatmap_measurements.measure(beatmap_of(file))
         self.assertEqual(measured.max_combo, 3)
 

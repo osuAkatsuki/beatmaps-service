@@ -1,9 +1,11 @@
 import hashlib
 import os
+import tempfile
 import time
 import unittest
 from datetime import datetime
 from datetime import timezone
+from pathlib import Path
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
@@ -24,18 +26,16 @@ os.environ.setdefault("REDIS_PORT", "6379")
 os.environ.setdefault("REDIS_DB", "0")
 os.environ.setdefault("REDIS_USER", "default")
 os.environ.setdefault("REDIS_PASS", "")
-os.environ.setdefault("AWS_S3_ENDPOINT_URL", "test")
-os.environ.setdefault("AWS_S3_REGION_NAME", "test")
-os.environ.setdefault("AWS_S3_BUCKET_NAME", "test")
-os.environ.setdefault("AWS_S3_ACCESS_KEY_ID", "test")
-os.environ.setdefault("AWS_S3_SECRET_ACCESS_KEY", "test")
+os.environ.setdefault("OSU_FILES_DIR", "/nonexistent")
 os.environ.setdefault("DISCORD_BEATMAP_UPDATES_WEBHOOK_URL", "test")
 os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
+from app import settings
 from app.adapters import osu_api_v1
 from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.api.internal.v1.osu_api_v1 import download_beatmap_osu_file
+from app.repositories import stored_osu_files
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
 from app.usecases import osu_files
@@ -122,10 +122,10 @@ class RefreshKeepsCachedOsuFileTestCase(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(return_value=make_cached_beatmap(file_md5)),
             ),
             patch.object(
-                akatsuki_beatmaps.aws_s3,
-                "delete_object",
+                akatsuki_beatmaps.stored_osu_files,
+                "delete",
                 AsyncMock(),
-            ) as delete_object,
+            ) as delete_file,
         ):
             refreshed = await akatsuki_beatmaps._update_from_osu_api(
                 make_cached_beatmap(file_md5),
@@ -133,7 +133,7 @@ class RefreshKeepsCachedOsuFileTestCase(unittest.IsolatedAsyncioTestCase):
 
         assert refreshed is not None
         self.assertEqual(refreshed.beatmap_md5, file_md5)
-        delete_object.assert_not_awaited()
+        delete_file.assert_not_awaited()
 
 
 async def fetch_file(*, ask_osu: bool = True) -> bytes | None:
@@ -145,7 +145,12 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         beatmap = make_cached_beatmap(hashlib.md5(OSU_FILE).hexdigest())
-        self.cached = self.patch(osu_files.aws_s3, "get_object_data", None)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.stored_file = Path(folder.name) / "1.osu"
+        patcher = patch.object(settings, "OSU_FILES_DIR", Path(folder.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.beatmap = self.patch(
             osu_files.akatsuki_beatmaps,
             "fetch_one_by_id",
@@ -157,7 +162,6 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
             "fetch_beatmap_osu_file_data",
             None,
         )
-        self.save = self.patch(osu_files.aws_s3, "save_object_data", None)
 
     def patch(self, target: object, name: str, return_value: object) -> AsyncMock:
         patcher = patch.object(target, name, AsyncMock(return_value=return_value))
@@ -167,19 +171,15 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_serves_the_cached_file_without_asking_anyone_while_unchanged(
         self,
     ) -> None:
-        self.cached.return_value = OSU_FILE
+        self.stored_file.write_bytes(OSU_FILE)
 
         self.assertEqual(await fetch_file(), OSU_FILE)
         self.nekoha.assert_not_awaited()
         self.osu.assert_not_awaited()
 
-    async def test_finds_files_that_are_only_in_the_old_folder(self) -> None:
-        async def only_in_the_old_folder(key: str) -> bytes | None:
-            return OSU_FILE if key == "beatmaps/1.osu" else None
+    async def test_a_version_that_is_stored_is_not_downloaded(self) -> None:
+        self.stored_file.write_bytes(OSU_FILE)
 
-        self.cached.side_effect = only_in_the_old_folder
-
-        self.assertEqual(await fetch_file(), OSU_FILE)
         self.assertEqual(
             await osu_files.fetch_version(
                 beatmap_id=1,
@@ -191,20 +191,37 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.nekoha.assert_not_awaited()
         self.osu.assert_not_awaited()
 
+    async def test_only_the_file_itself_is_left_in_the_folder(self) -> None:
+        self.nekoha.return_value = OSU_FILE
+        await fetch_file()
+        self.assertEqual(list(self.stored_file.parent.iterdir()), [self.stored_file])
+
+        await stored_osu_files.delete(1)
+        await stored_osu_files.delete(1)
+        self.assertEqual(list(self.stored_file.parent.iterdir()), [])
+
+    async def test_a_file_is_served_even_if_it_cannot_be_stored(self) -> None:
+        self.nekoha.return_value = OSU_FILE
+        with (
+            patch.object(settings, "OSU_FILES_DIR", Path("/nonexistent")),
+            self.assertLogs(level="ERROR"),
+        ):
+            self.assertEqual(await fetch_file(), OSU_FILE)
+
     async def test_downloads_the_file_again_once_its_md5_changed(self) -> None:
-        self.cached.return_value = CHANGED_OSU_FILE
+        self.stored_file.write_bytes(CHANGED_OSU_FILE)
         self.osu.return_value = OSU_FILE
 
         self.assertEqual(await fetch_file(), OSU_FILE)
         self.osu.assert_awaited_once()
-        self.save.assert_awaited_once()
+        self.assertEqual(self.stored_file.read_bytes(), OSU_FILE)
 
     async def test_does_not_ask_osu_for_a_file_that_nekoha_has(self) -> None:
         self.nekoha.return_value = OSU_FILE
 
         self.assertEqual(await fetch_file(), OSU_FILE)
         self.osu.assert_not_awaited()
-        self.save.assert_awaited_once()
+        self.assertEqual(self.stored_file.read_bytes(), OSU_FILE)
 
     async def test_asks_osu_when_nekoha_has_another_version(self) -> None:
         self.nekoha.return_value = CHANGED_OSU_FILE
@@ -220,7 +237,7 @@ class OsuFileTestCase(unittest.IsolatedAsyncioTestCase):
         self.nekoha.assert_not_awaited()
 
     async def test_serves_the_old_file_while_osu_cannot_be_asked(self) -> None:
-        self.cached.return_value = CHANGED_OSU_FILE
+        self.stored_file.write_bytes(CHANGED_OSU_FILE)
         self.osu.side_effect = OsuApiBackoffError()
 
         self.assertEqual(
