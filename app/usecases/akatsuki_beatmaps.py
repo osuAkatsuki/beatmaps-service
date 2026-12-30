@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import time
@@ -24,6 +25,7 @@ IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
 FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
 
 MAX_REFRESHES_AT_ONCE = 20
+REFRESH_TIMEOUT_SECONDS = 60
 refreshing_beatmap_ids: set[int] = set()
 
 
@@ -191,11 +193,21 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
     return await _save_from_osu_api(new_osu_api_v1_beatmap)
 
 
-def _refresh_in_background(beatmap: AkatsukiBeatmap) -> None:
-    """Asking osu! takes long, so whoever asked for the beatmap gets our copy meanwhile.
+async def _refresh(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
+    try:
+        async with asyncio.timeout(REFRESH_TIMEOUT_SECONDS):
+            return await _update_from_osu_api(beatmap)
+    except Exception:
+        logging.warning(
+            "Failed to refresh beatmap (using our copy for now)",
+            extra={"beatmap": beatmap.model_dump()},
+            exc_info=True,
+        )
+        return beatmap
 
-    If too many beatmaps are being refreshed, it's left to the next request for this one.
-    """
+
+def _refresh_in_background(beatmap: AkatsukiBeatmap) -> None:
+    """If too many beatmaps are being refreshed, it's left to the next request for this one."""
     if beatmap.beatmap_id in refreshing_beatmap_ids:
         return
     if len(refreshing_beatmap_ids) >= MAX_REFRESHES_AT_ONCE:
@@ -205,21 +217,25 @@ def _refresh_in_background(beatmap: AkatsukiBeatmap) -> None:
         )
         return
 
+    async def refresh() -> None:
+        try:
+            await _refresh(beatmap)
+        finally:
+            refreshing_beatmap_ids.discard(beatmap.beatmap_id)
+
     refreshing_beatmap_ids.add(beatmap.beatmap_id)
-    job_scheduling.schedule_job(_refresh(beatmap))
+    job_scheduling.schedule_job(refresh())
 
 
-async def _refresh(beatmap: AkatsukiBeatmap) -> None:
-    try:
-        await _update_from_osu_api(beatmap)
-    except Exception:
-        logging.warning(
-            "Failed to refresh beatmap (using our copy for now)",
-            extra={"beatmap": beatmap.model_dump()},
-            exc_info=True,
-        )
-    finally:
-        refreshing_beatmap_ids.discard(beatmap.beatmap_id)
+async def _refresh_if_due(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
+    """Asking osu! takes long, so whoever asked for the beatmap gets our copy meanwhile."""
+    if beatmap.latest_update == 0:
+        # The admin panel took its status away, and wants osu!'s instead.
+        return await _refresh(beatmap)
+
+    if beatmap.deserves_update:
+        _refresh_in_background(beatmap)
+    return beatmap
 
 
 async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
@@ -235,12 +251,9 @@ async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
         if osu_api_v1_beatmap is None:
             return None
 
-        beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
+        return await _save_from_osu_api(osu_api_v1_beatmap)
 
-    elif beatmap.deserves_update:
-        _refresh_in_background(beatmap)
-
-    return beatmap
+    return await _refresh_if_due(beatmap)
 
 
 async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
@@ -263,12 +276,9 @@ async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
             await unknown_beatmaps.add(beatmap_md5)
             return None
 
-        beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
+        return await _save_from_osu_api(osu_api_v1_beatmap)
 
-    elif beatmap.deserves_update:
-        _refresh_in_background(beatmap)
-
-    return beatmap
+    return await _refresh_if_due(beatmap)
 
 
 async def fetch_many(

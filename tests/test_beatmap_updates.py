@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import os
 import time
@@ -309,6 +310,38 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.while_waiting_for_osu.side_effect = None
         await self.fetch_and_refresh()
+        self.assertEqual(self.saved.beatmap_md5, NEW_VERSION)
+
+    async def test_a_beatmap_that_an_admin_unranked_gets_the_status_from_osu_first(
+        self,
+    ) -> None:
+        for name, look_up in (
+            ("id", lambda: akatsuki_beatmaps.fetch_one_by_id(1)),
+            ("md5", lambda: akatsuki_beatmaps.fetch_one_by_md5(OLD_VERSION)),
+        ):
+            with self.subTest(name):
+                self.save_old_version(PENDING, frozen=False)
+                assert self.saved is not None
+                self.saved.latest_update = 0
+                self.osu_status = RANKED
+                found = await look_up()
+                assert found is not None
+                self.assertEqual(found.ranked, RANKED)
+
+    async def test_a_refresh_that_hangs_is_given_up(self) -> None:
+        async def hang(beatmap_id: int) -> None:
+            await asyncio.Event().wait()
+
+        self.save_old_version(RANKED, frozen=True)
+        with (
+            patch.object(akatsuki_beatmaps.osu_api_v1, "fetch_one_beatmap", hang),
+            patch.object(akatsuki_beatmaps, "REFRESH_TIMEOUT_SECONDS", 0.01),
+            self.assertLogs(level="WARNING"),
+        ):
+            await self.fetch_and_refresh()
+
+        await self.fetch_and_refresh()
+        assert self.saved is not None
         self.assertEqual(self.saved.beatmap_md5, NEW_VERSION)
 
     async def test_only_so_many_beatmaps_are_refreshed_at_once(self) -> None:
