@@ -37,6 +37,7 @@ from redis.exceptions import ConnectionError
 from redis.exceptions import RedisError
 from redis.exceptions import TimeoutError
 
+from app import job_scheduling
 from app import state
 from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.common_models import GameMode
@@ -151,6 +152,11 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.saved.ranked_status_freezed = frozen
         self.saved.playcount = 500
 
+    async def fetch_and_refresh(self) -> AkatsukiBeatmap | None:
+        beatmap = await akatsuki_beatmaps.fetch_one_by_id(1)
+        await job_scheduling.await_running_jobs(timeout=1)
+        return beatmap
+
     async def test_an_updated_beatmap_keeps_its_status_however_it_is_looked_up(
         self,
     ) -> None:
@@ -161,9 +167,10 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(name):
                 self.save_old_version(RANKED, frozen=True)
-                found = await look_up()
-                assert found is not None and self.saved is not None
-                self.assertEqual(found.beatmap_md5, NEW_VERSION)
+                await look_up()
+                await job_scheduling.await_running_jobs(timeout=1)
+                assert self.saved is not None
+                self.assertEqual(self.saved.beatmap_md5, NEW_VERSION)
                 self.assertEqual(self.saved.ranked, RANKED)
                 self.assertTrue(self.saved.ranked_status_freezed)
                 self.assertEqual(self.saved.playcount, 0)
@@ -171,7 +178,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_an_unchanged_beatmap_keeps_its_plays(self) -> None:
         self.save_old_version(RANKED, frozen=True)
         self.osu_version = OLD_VERSION
-        await akatsuki_beatmaps.fetch_one_by_id(1)
+        await self.fetch_and_refresh()
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
 
@@ -180,7 +187,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(mode):
                 self.osu_mode = mode
                 self.save_old_version(RANKED, frozen=True)
-                await akatsuki_beatmaps.fetch_one_by_id(1)
+                await self.fetch_and_refresh()
                 assert self.saved is not None
                 self.assertEqual(self.saved.key_count, key_count)
 
@@ -189,7 +196,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.while_waiting_for_osu = Mock(
             side_effect=lambda: self.save_old_version(LOVED, frozen=True),
         )
-        await akatsuki_beatmaps.fetch_one_by_id(1)
+        await self.fetch_and_refresh()
         assert self.saved is not None
         self.assertEqual(self.saved.ranked, LOVED)
 
@@ -197,7 +204,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         for saved in (None, make_cached_beatmap(OLD_VERSION)):
             with self.subTest("new" if saved is None else "refreshed"):
                 self.saved = saved
-                await akatsuki_beatmaps.fetch_one_by_id(1)
+                await self.fetch_and_refresh()
                 assert self.saved is not None
                 self.assertEqual(
                     (
@@ -242,7 +249,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(ours=ours.name, frozen=frozen, osus=osus.name):
                 self.save_old_version(ours, frozen=frozen)
                 self.osu_status = osus
-                await akatsuki_beatmaps.fetch_one_by_id(1)
+                await self.fetch_and_refresh()
                 assert self.saved is not None
                 self.assertEqual(self.saved.ranked, expected)
 
@@ -269,8 +276,49 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                     self.saved.bancho_ranked_status = osus
                     self.saved.latest_update = int(time.time()) - age
                     self.while_waiting_for_osu.reset_mock()
-                    await akatsuki_beatmaps.fetch_one_by_id(1)
+                    await self.fetch_and_refresh()
                     self.assertEqual(self.while_waiting_for_osu.called, is_asked)
+
+    async def test_nobody_waits_while_a_beatmap_is_refreshed(self) -> None:
+        for name, look_up in (
+            ("id", lambda: akatsuki_beatmaps.fetch_one_by_id(1)),
+            ("md5", lambda: akatsuki_beatmaps.fetch_one_by_md5(OLD_VERSION)),
+        ):
+            with self.subTest(name):
+                self.save_old_version(RANKED, frozen=True)
+                self.while_waiting_for_osu.reset_mock()
+                for _ in range(3):
+                    found = await look_up()
+                    assert found is not None
+                    self.assertEqual(found.beatmap_md5, OLD_VERSION)
+                self.while_waiting_for_osu.assert_not_called()
+
+                await job_scheduling.await_running_jobs(timeout=1)
+                self.while_waiting_for_osu.assert_called_once()
+                found = await akatsuki_beatmaps.fetch_one_by_id(1)
+                assert found is not None
+                self.assertEqual(found.beatmap_md5, NEW_VERSION)
+
+    async def test_a_failed_refresh_is_tried_again_by_the_next_request(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        self.while_waiting_for_osu.side_effect = RuntimeError("osu! is down")
+        with self.assertLogs(level="WARNING"):
+            self.assertIsNotNone(await self.fetch_and_refresh())
+        assert self.saved is not None
+        self.assertEqual(self.saved.beatmap_md5, OLD_VERSION)
+
+        self.while_waiting_for_osu.side_effect = None
+        await self.fetch_and_refresh()
+        self.assertEqual(self.saved.beatmap_md5, NEW_VERSION)
+
+    async def test_only_so_many_beatmaps_are_refreshed_at_once(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        with (
+            patch.object(akatsuki_beatmaps, "MAX_REFRESHES_AT_ONCE", 0),
+            self.assertLogs(level="WARNING"),
+        ):
+            self.assertIsNotNone(await self.fetch_and_refresh())
+        self.while_waiting_for_osu.assert_not_called()
 
     async def test_osu_is_asked_only_once_a_day_about_a_beatmap_it_does_not_have(
         self,

@@ -2,6 +2,7 @@ import logging
 import re
 import time
 
+from app import job_scheduling
 from app import state
 from app.adapters import aws_s3
 from app.adapters import discord_webhooks
@@ -21,6 +22,9 @@ from app.usecases.beatmap_measurements import Measurements
 MD5_PATTERN = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
 IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
 FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
+
+MAX_REFRESHES_AT_ONCE = 20
+refreshing_beatmap_ids: set[int] = set()
 
 
 def _parse_akatsuki_beatmap_from_osu_api_v1_response(
@@ -187,6 +191,37 @@ async def _update_from_osu_api(old_beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap 
     return await _save_from_osu_api(new_osu_api_v1_beatmap)
 
 
+def _refresh_in_background(beatmap: AkatsukiBeatmap) -> None:
+    """Asking osu! takes long, so whoever asked for the beatmap gets our copy meanwhile.
+
+    If too many beatmaps are being refreshed, it's left to the next request for this one.
+    """
+    if beatmap.beatmap_id in refreshing_beatmap_ids:
+        return
+    if len(refreshing_beatmap_ids) >= MAX_REFRESHES_AT_ONCE:
+        logging.warning(
+            "Too many beatmaps are being refreshed",
+            extra={"beatmap_id": beatmap.beatmap_id},
+        )
+        return
+
+    refreshing_beatmap_ids.add(beatmap.beatmap_id)
+    job_scheduling.schedule_job(_refresh(beatmap))
+
+
+async def _refresh(beatmap: AkatsukiBeatmap) -> None:
+    try:
+        await _update_from_osu_api(beatmap)
+    except Exception:
+        logging.warning(
+            "Failed to refresh beatmap (using our copy for now)",
+            extra={"beatmap": beatmap.model_dump()},
+            exc_info=True,
+        )
+    finally:
+        refreshing_beatmap_ids.discard(beatmap.beatmap_id)
+
+
 async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
     beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
     if beatmap is None:
@@ -203,19 +238,7 @@ async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
         beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
 
     elif beatmap.deserves_update:
-        try:
-            beatmap = await _update_from_osu_api(beatmap)
-            if beatmap is None:
-                # (we may have deleted the map during the update)
-                return None
-        except Exception:
-            logging.warning(
-                "Failed to update beatmap requested by id (using old beatmap for now)",
-                extra={
-                    "beatmap": beatmap.model_dump() if beatmap else None,
-                    "beatmap_id": beatmap_id,
-                },
-            )
+        _refresh_in_background(beatmap)
 
     return beatmap
 
@@ -243,19 +266,7 @@ async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
         beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
 
     elif beatmap.deserves_update:
-        try:
-            beatmap = await _update_from_osu_api(beatmap)
-            if beatmap is None:
-                # (we may have deleted the map during the update)
-                return None
-        except Exception:
-            logging.warning(
-                "Failed to update beatmap requested by md5 (using old beatmap for now)",
-                extra={
-                    "beatmap": beatmap.model_dump() if beatmap else None,
-                    "beatmap_md5": beatmap_md5,
-                },
-            )
+        _refresh_in_background(beatmap)
 
     return beatmap
 
