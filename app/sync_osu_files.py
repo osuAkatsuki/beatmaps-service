@@ -1,7 +1,7 @@
-"""Copies the .osu file of every beatmap with passed scores from the beatmaps bucket into a local
-folder, as `<beatmap_id>.osu`, for performance-service's recalculation to read.
+"""Copies the .osu file of every beatmap from the beatmaps bucket into a local folder, as
+`<beatmap_id>.osu`.
 
-Only the version the scores were set on is kept: a file whose md5 is not the beatmap's is skipped.
+Only the current version is kept: a file whose md5 is not the beatmap's is skipped.
 A file already in the folder with the beatmap's md5 is not downloaded again, so the sync can be run
 again to resume or refresh. It reads only the bucket, never the osu! API.
 """
@@ -22,18 +22,17 @@ from app import logger
 from app import settings
 from app.adapters import mysql
 from app.usecases.osu_files import hash_content
+from app.usecases.osu_files import old_osu_file_key
 from app.usecases.osu_files import osu_file_key
 
-# Beatmaps with a passed score in any scores table, with the md5 of their current version
-BEATMAPS_WITH_SCORES_QUERY = """\
-SELECT b.beatmap_id, b.beatmap_md5
-FROM beatmaps b
-WHERE EXISTS (SELECT 1 FROM scores s WHERE s.beatmap_md5 = b.beatmap_md5 AND s.completed IN (2, 3))
-OR EXISTS (SELECT 1 FROM scores_relax s WHERE s.beatmap_md5 = b.beatmap_md5 AND s.completed IN (2, 3))
-OR EXISTS (SELECT 1 FROM scores_ap s WHERE s.beatmap_md5 = b.beatmap_md5 AND s.completed IN (2, 3))
+# There are over a million beatmaps, so they're read in parts.
+BEATMAPS_QUERY = """\
+SELECT beatmap_id, beatmap_md5
+FROM beatmaps
+WHERE beatmap_id > :after_id
+ORDER BY beatmap_id
+LIMIT 10000
 """
-
-PROGRESS_LOG_INTERVAL = 10_000
 
 
 async def main() -> int:
@@ -54,21 +53,11 @@ async def main() -> int:
             database=settings.DB_NAME,
         ),
     )
-    await database.connect()
-    try:
-        rows = await database.fetch_all(BEATMAPS_WITH_SCORES_QUERY)
-    finally:
-        await database.disconnect()
-    beatmaps = [(int(row["beatmap_id"]), str(row["beatmap_md5"])) for row in rows]
-    logging.info(
-        "Syncing .osu files",
-        extra={"beatmaps": len(beatmaps), "directory": str(out_dir)},
-    )
+    logging.info("Syncing .osu files", extra={"directory": str(out_dir)})
 
     counts: Counter[str] = Counter()
-    pending: Iterator[tuple[int, str]] = iter(beatmaps)
-
-    async with aiobotocore.session.get_session().create_client(
+    pending: Iterator[tuple[int, str]] = iter(())
+    async with database, aiobotocore.session.get_session().create_client(
         service_name="s3",
         region_name=settings.AWS_S3_REGION_NAME,
         endpoint_url=settings.AWS_S3_ENDPOINT_URL,
@@ -84,17 +73,20 @@ async def main() -> int:
             if path.exists() and hash_content(path.read_bytes()) == beatmap_md5:
                 return "already_synced"
 
-            try:
-                response = await s3.get_object(
-                    Bucket=settings.AWS_S3_BUCKET_NAME,
-                    Key=osu_file_key(beatmap_id),
-                )
-                data = await response["Body"].read()
-            except s3.exceptions.NoSuchKey:
-                return "not_in_bucket"
-
-            if hash_content(data) != beatmap_md5:
-                return "other_version"
+            data = None
+            for key in (osu_file_key(beatmap_id), old_osu_file_key(beatmap_id)):
+                try:
+                    response = await s3.get_object(
+                        Bucket=settings.AWS_S3_BUCKET_NAME,
+                        Key=key,
+                    )
+                    data = await response["Body"].read()
+                except s3.exceptions.NoSuchKey:
+                    continue
+                if hash_content(data) == beatmap_md5:
+                    break
+            else:
+                return "not_in_bucket" if data is None else "other_version"
 
             temporary_path = path.with_suffix(".osu.tmp")
             temporary_path.write_bytes(data)
@@ -113,14 +105,16 @@ async def main() -> int:
                     result = "failed"
 
                 counts[result] += 1
-                done = sum(counts.values())
-                if done % PROGRESS_LOG_INTERVAL == 0:
-                    logging.info(
-                        ".osu file sync progress",
-                        extra={"done": done, "left": len(beatmaps) - done, **counts},
-                    )
 
-        await asyncio.gather(*(worker() for _ in range(concurrency)))
+        after_id = 0
+        while rows := await database.fetch_all(BEATMAPS_QUERY, {"after_id": after_id}):
+            pending = iter([(row["beatmap_id"], row["beatmap_md5"]) for row in rows])
+            await asyncio.gather(*(worker() for _ in range(concurrency)))
+            after_id = rows[-1]["beatmap_id"]
+            logging.info(
+                ".osu file sync progress",
+                extra={"done_up_to_beatmap_id": after_id, **counts},
+            )
 
     logging.info(".osu file sync finished", extra=dict(counts))
     return 0 if counts["failed"] == 0 else 1
