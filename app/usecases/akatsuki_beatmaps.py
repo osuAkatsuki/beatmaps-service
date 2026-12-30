@@ -9,6 +9,7 @@ from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories import akatsuki_beatmaps
+from app.repositories import unknown_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmapSortBy
 from app.repositories.akatsuki_beatmaps import SortOrder
@@ -220,6 +221,9 @@ async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
 async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
     beatmap = await akatsuki_beatmaps.fetch_one_by_md5(beatmap_md5)
     if beatmap is None:
+        if await unknown_beatmaps.contains(beatmap_md5):
+            return None
+
         try:
             osu_api_v1_beatmap = await osu_api_v1.fetch_one_beatmap(
                 beatmap_md5=beatmap_md5,
@@ -228,6 +232,7 @@ async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
             return None
 
         if osu_api_v1_beatmap is None:
+            await unknown_beatmaps.add(beatmap_md5)
             return None
 
         beatmap = await _save_from_osu_api(osu_api_v1_beatmap)
