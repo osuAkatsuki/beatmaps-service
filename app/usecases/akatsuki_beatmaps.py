@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 
 from app import state
@@ -17,6 +18,7 @@ from app.usecases import beatmap_measurements
 from app.usecases import osu_files
 from app.usecases.beatmap_measurements import Measurements
 
+MD5_PATTERN = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
 IGNORED_BEATMAP_CHARS = dict.fromkeys(map(ord, r':\/*<>?"|'), None)
 FROZEN_STATUSES = {RankedStatus.RANKED, RankedStatus.APPROVED, RankedStatus.LOVED}
 
@@ -221,6 +223,9 @@ async def fetch_one_by_id(beatmap_id: int) -> AkatsukiBeatmap | None:
 async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
     beatmap = await akatsuki_beatmaps.fetch_one_by_md5(beatmap_md5)
     if beatmap is None:
+        if not MD5_PATTERN.fullmatch(beatmap_md5):
+            return None
+
         if await unknown_beatmaps.contains(beatmap_md5):
             return None
 

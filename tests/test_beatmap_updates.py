@@ -33,6 +33,8 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from redis.exceptions import ConnectionError
+from redis.exceptions import RedisError
+from redis.exceptions import TimeoutError
 
 from app import state
 from app.adapters.osu_api_backoff import OsuApiBackoffError
@@ -62,19 +64,19 @@ OSU_API_STATUSES = {PENDING: 0, RANKED: 1, APPROVED: 2, QUALIFIED: 3, LOVED: 4}
 class FakeRedis:
     def __init__(self) -> None:
         self.expiries: dict[str, timedelta] = {}
-        self.is_down = False
+        self.failure: RedisError | None = None
 
     async def exists(self, key: str) -> int:
-        self._raise_if_down()
+        self._raise_if_failing()
         return int(key in self.expiries)
 
     async def set(self, key: str, value: int, *, ex: timedelta) -> None:
-        self._raise_if_down()
+        self._raise_if_failing()
         self.expiries[key] = ex
 
-    def _raise_if_down(self) -> None:
-        if self.is_down:
-            raise ConnectionError
+    def _raise_if_failing(self) -> None:
+        if self.failure is not None:
+            raise self.failure
 
 
 class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
@@ -270,7 +272,22 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
 
     async def test_beatmaps_are_found_without_redis(self) -> None:
-        self.redis.is_down = True
-        with self.assertLogs(level="WARNING"):
-            self.assertIsNone(await akatsuki_beatmaps.fetch_one_by_md5(UNKNOWN_VERSION))
-            self.assertIsNotNone(await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION))
+        for failure in (ConnectionError(), TimeoutError()):
+            with self.subTest(failure), self.assertLogs(level="WARNING"):
+                self.saved = None
+                self.redis.failure = failure
+                self.assertIsNone(
+                    await akatsuki_beatmaps.fetch_one_by_md5(UNKNOWN_VERSION),
+                )
+                self.assertIsNotNone(
+                    await akatsuki_beatmaps.fetch_one_by_md5(NEW_VERSION),
+                )
+
+    async def test_text_that_is_not_an_md5_is_neither_asked_about_nor_remembered(
+        self,
+    ) -> None:
+        for text in ("", "c" * 31, "c" * 60_000, "../" + "c" * 29):
+            with self.subTest(length=len(text)):
+                self.assertIsNone(await akatsuki_beatmaps.fetch_one_by_md5(text))
+        self.while_waiting_for_osu.assert_not_called()
+        self.assertEqual(self.redis.expiries, {})
