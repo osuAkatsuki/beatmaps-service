@@ -27,6 +27,8 @@ if [[ $APP_COMPONENT == "api" ]]; then
   exec /scripts/run-api.sh
 elif [[ $APP_COMPONENT == "import_beatmap_tags" ]]; then
   exec python -m app.import_beatmap_tags
+elif [[ $APP_COMPONENT == "backfill_beatmapsets" ]]; then
+  exec python -m app.backfill_beatmapsets
 else
   echo "Unknown APP_COMPONENT: $APP_COMPONENT"
   exit 1
