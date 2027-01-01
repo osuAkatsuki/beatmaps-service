@@ -28,11 +28,7 @@ class OsuData(BaseModel):
     difficulty_name: str
     cs: float
     hp: float
-    stars: float
-    """Without mods, in the beatmap's own mode."""
     exact_bpm: float
-    bancho_playcount: int
-    bancho_passcount: int
     bancho_api_status: int
     """osu!'s number for it, not a RankedStatus."""
 
@@ -48,7 +44,6 @@ class OsuData(BaseModel):
     language_id: int
     has_video: bool
     has_storyboard: bool
-    bancho_favourite_count: int
     bancho_submitted_at: datetime
     """In UTC, like the other times."""
     bancho_updated_at: datetime

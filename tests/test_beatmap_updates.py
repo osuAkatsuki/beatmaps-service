@@ -94,6 +94,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.osu_beatmap_is_gone = False
         self.saved_ids: set[int] = set()
         self.is_set_complete = False
+        self.save_stars = AsyncMock()
 
         async def fetch_from_osu(
             beatmap_id: int | None = None,
@@ -167,6 +168,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             (repository, "update_latest_update", update_latest_update),
             (repository, "create_or_replace", save),
             (repository, "update", save),
+            (akatsuki_beatmaps.beatmap_stars, "save", self.save_stars),
             (akatsuki_beatmaps.discord_webhooks, "schedule_hook", Mock()),
         ):
             patcher = patch.object(target, name, replacement)
@@ -216,6 +218,19 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         await self.fetch_and_refresh()
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
+
+    async def test_stars_are_saved_with_new_and_old_beatmaps(self) -> None:
+        stars = make_osu_api_beatmap(NEW_VERSION).difficultyrating
+        for saved in (None, make_cached_beatmap(OLD_VERSION)):
+            with self.subTest(saved=saved):
+                self.saved = saved
+                self.save_stars.reset_mock()
+                await self.fetch_and_refresh()
+                self.save_stars.assert_awaited_with(
+                    1,
+                    beatmap_md5=NEW_VERSION,
+                    stars=stars,
+                )
 
     async def test_only_mania_maps_have_a_key_count(self) -> None:
         for mode, key_count in ((GameMode.MANIA, 7), (GameMode.OSU, None)):
