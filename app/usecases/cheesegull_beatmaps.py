@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 
@@ -15,6 +16,9 @@ from app.common_models import CheesegullRankedStatus
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.expiring_lru_cache import ExpiringLruCache
+from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
+from app.repositories.beatmapsets import Beatmapset
+from app.usecases import akatsuki_beatmaps
 
 # Each cache holds at most this many beatmaps; a cached beatmapset counts as many
 # as it has difficulties. Measured full, both caches together take 63-95 MB,
@@ -26,6 +30,7 @@ NOT_FOUND_CACHE_TTL = timedelta(minutes=5)
 # good as asking osu!, which allows us far fewer requests.
 SETTLED_OSU_API_STATUSES = {"graveyard", "ranked", "approved", "loved"}
 
+# Only for beatmaps that we haven't saved yet.
 # What the osu! API says by ID, asked directly or copied by Nekoha. None means the osu! API
 # answered "not found".
 cheesegull_beatmaps_cache: ExpiringLruCache[int, CheesegullBeatmap | None] = (
@@ -87,6 +92,66 @@ def cheesegull_beatmapset_from_osu_api_beatmapset(
             osu_api_beatmapset.language.id if osu_api_beatmapset.language else None
         ),
         Favourites=osu_api_beatmapset.favourite_count,
+    )
+
+
+def cheesegull_beatmap_from_ours(beatmap: AkatsukiBeatmap) -> CheesegullBeatmap:
+    assert (
+        beatmap.difficulty_name is not None
+        and beatmap.exact_bpm is not None
+        and beatmap.cs is not None
+        and beatmap.hp is not None
+        and beatmap.osu_play_count is not None
+        and beatmap.osu_pass_count is not None
+        and beatmap.stars is not None
+    )
+    return CheesegullBeatmap(
+        BeatmapID=beatmap.beatmap_id,
+        ParentSetID=beatmap.beatmapset_id,
+        DiffName=beatmap.difficulty_name,
+        FileMD5=beatmap.beatmap_md5,
+        Mode=beatmap.mode,
+        BPM=beatmap.exact_bpm,
+        AR=beatmap.ar,
+        OD=beatmap.od,
+        CS=beatmap.cs,
+        HP=beatmap.hp,
+        TotalLength=beatmap.total_length,
+        HitLength=beatmap.hit_length,
+        Playcount=beatmap.osu_play_count,
+        Passcount=beatmap.osu_pass_count,
+        MaxCombo=beatmap.max_combo,
+        DifficultyRating=beatmap.stars,
+    )
+
+
+def cheesegull_beatmapset_from_ours(
+    beatmapset: Beatmapset,
+    beatmaps: list[AkatsukiBeatmap],
+) -> CheesegullBeatmapset:
+    ranked_at = beatmapset.ranked_at and beatmapset.ranked_at.replace(tzinfo=UTC)
+    updated_at = beatmapset.updated_at.replace(tzinfo=UTC)
+    return CheesegullBeatmapset(
+        SetID=beatmapset.beatmapset_id,
+        ChildrenBeatmaps=[
+            cheesegull_beatmap_from_ours(beatmap) for beatmap in beatmaps
+        ],
+        RankedStatus=beatmapset.osu_status,
+        ApprovedDate=ranked_at or datetime.min,
+        LastUpdate=ranked_at or updated_at,
+        LastChecked=datetime.fromtimestamp(
+            min(beatmap.latest_update for beatmap in beatmaps),
+            tz=UTC,
+        ),
+        Artist=beatmapset.artist,
+        Title=beatmapset.title,
+        Creator=beatmapset.creator_name,
+        Source=beatmapset.source,
+        Tags=beatmapset.tags,
+        HasVideo=beatmapset.has_video,
+        Genre=beatmapset.genre_id,
+        Language=beatmapset.language_id,
+        Favourites=beatmapset.favourite_count,
     )
 
 
@@ -157,6 +222,10 @@ async def fetch_one_cheesegull_beatmap(
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmap | None:
+    our_beatmap = await akatsuki_beatmaps.fetch_complete_beatmap(beatmap_id)
+    if our_beatmap is not None:
+        return cheesegull_beatmap_from_ours(our_beatmap)
+
     cached = cheesegull_beatmaps_cache.get(beatmap_id)
     if cached is not None:
         return cached.value
@@ -201,6 +270,10 @@ async def fetch_one_cheesegull_beatmap(
                 cheesegull_beatmap,
                 ttl=_cache_ttl(osu_api_beatmap.ranked),
             )
+            # Not when it's cached, so that a set that can't be saved isn't tried each time
+            akatsuki_beatmaps.save_beatmapset_in_background(
+                osu_api_beatmap.beatmapset_id,
+            )
 
         logging.debug(
             "Serving cheesegull beatmap",
@@ -229,6 +302,10 @@ async def fetch_one_cheesegull_beatmapset(
     client_ip_address: str | None,
     client_user_agent: str | None,
 ) -> CheesegullBeatmapset | None:
+    our_beatmapset = await akatsuki_beatmaps.fetch_complete_beatmapset(beatmapset_id)
+    if our_beatmapset is not None:
+        return cheesegull_beatmapset_from_ours(*our_beatmapset)
+
     cached = cheesegull_beatmapsets_cache.get(beatmapset_id)
     if cached is not None:
         if cached.value is not None:
@@ -278,6 +355,8 @@ async def fetch_one_cheesegull_beatmapset(
                 cheesegull_beatmapset,
                 ttl=_beatmapset_cache_ttl(osu_api_beatmapset),
             )
+            # Not when it's cached, so that a set that can't be saved isn't tried each time
+            akatsuki_beatmaps.save_beatmapset_in_background(beatmapset_id)
 
         logging.debug(
             "Serving cheesegull beatmapset",

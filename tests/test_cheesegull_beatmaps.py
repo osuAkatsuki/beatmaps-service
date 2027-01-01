@@ -34,7 +34,10 @@ from app.adapters.osu_api_v2.models import BeatmapsetExtended
 from app.common_models import CheesegullBeatmap
 from app.common_models import CheesegullBeatmapset
 from app.expiring_lru_cache import ExpiringLruCache
+from app.usecases import akatsuki_beatmaps
 from app.usecases import cheesegull_beatmaps
+from app.usecases.beatmap_measurements import Measurements
+from tests.test_osu_file_cache import make_osu_api_beatmap
 
 OSU_API_RANKED = 1
 TTL_BY_OSU_API_STATUS = {
@@ -215,7 +218,21 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             cache_patch.start()
             self.addCleanup(cache_patch.stop)
 
-        # Nekoha has nothing unless a test says so.
+        # Neither we nor Nekoha have anything unless a test says so.
+        self.our_beatmap = self.patch_lookup(
+            cheesegull_beatmaps.akatsuki_beatmaps,
+            "fetch_complete_beatmap",
+        )
+        self.our_beatmapset = self.patch_lookup(
+            cheesegull_beatmaps.akatsuki_beatmaps,
+            "fetch_complete_beatmapset",
+        )
+        save_patch = patch.object(
+            cheesegull_beatmaps.akatsuki_beatmaps,
+            "save_beatmapset_in_background",
+        )
+        self.save_in_background = save_patch.start()
+        self.addCleanup(save_patch.stop)
         self.nekoha_beatmap = self.patch_lookup(
             cheesegull_beatmaps.nekoha,
             "fetch_beatmap",
@@ -229,6 +246,39 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
         patcher = patch.object(target, name, AsyncMock(return_value=None))
         self.addCleanup(patcher.stop)
         return patcher.start()
+
+    async def test_nobody_is_asked_about_what_we_have(self) -> None:
+        osu_api_beatmap = make_osu_api_beatmap("a" * 32)
+        osu_api_beatmap.bpm = 180.5
+        osu_api_beatmap.playcount = 12
+        beatmap = akatsuki_beatmaps._parse_akatsuki_beatmap_from_osu_api_v1_response(
+            osu_api_beatmap,
+            measurements=Measurements(max_combo=299, hit_length=118, total_length=128),
+        )
+        beatmapset = akatsuki_beatmaps._parse_beatmapset([osu_api_beatmap])
+        self.our_beatmap.return_value = beatmap
+        self.our_beatmapset.return_value = (beatmapset, [beatmap])
+
+        found_beatmap = await fetch_beatmap(1)
+        found_beatmapset = await fetch_beatmapset(1)
+
+        assert found_beatmap is not None and found_beatmapset is not None
+        self.assertEqual(found_beatmapset.ChildrenBeatmaps, [found_beatmap])
+        self.assertEqual(found_beatmap.DiffName, "Insane")
+        self.assertEqual(found_beatmap.BPM, 180.5)
+        self.assertEqual(found_beatmap.Playcount, 12)
+        self.assertEqual(found_beatmap.MaxCombo, 299)
+        self.assertEqual(found_beatmapset.RankedStatus, 1)
+        self.assertEqual(found_beatmapset.ApprovedDate, osu_api_beatmap.approved_date)
+        self.nekoha_beatmap.assert_not_awaited()
+        self.nekoha_beatmapset.assert_not_awaited()
+        self.save_in_background.assert_not_called()
+
+    async def test_a_set_that_we_do_not_have_is_saved_once(self) -> None:
+        self.nekoha_beatmapset.return_value = osu_api_beatmapset(7, beatmap_ids=[10])
+        for _ in range(2):
+            await fetch_beatmapset(7)
+        self.save_in_background.assert_called_once_with(7)
 
     async def test_osu_is_not_asked_about_settled_beatmaps_that_nekoha_has(
         self,

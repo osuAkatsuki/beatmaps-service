@@ -51,6 +51,14 @@ class AkatsukiBeatmap(BaseModel):
     bancho_creator_name: str
     key_count: int | None
     """Only mania maps have one."""
+    difficulty_name: str | None
+    """This and everything below is exactly what osu! says, or None if it isn't saved yet."""
+    cs: float | None
+    hp: float | None
+    stars: float | None
+    exact_bpm: float | None
+    osu_play_count: int | None
+    osu_pass_count: int | None
 
     @property
     def deserves_update(self) -> bool:
@@ -98,6 +106,13 @@ def _parse_akatsuki_beatmap_record(rec: Record) -> AkatsukiBeatmap:
         bancho_creator_id=rec["bancho_creator_id"],
         bancho_creator_name=rec["bancho_creator_name"],
         key_count=rec["key_count"],
+        difficulty_name=rec["difficulty_name"],
+        cs=rec["cs"],
+        hp=rec["hp"],
+        stars=rec["stars"],
+        exact_bpm=rec["exact_bpm"],
+        osu_play_count=rec["osu_play_count"],
+        osu_pass_count=rec["osu_pass_count"],
     )
 
 
@@ -153,6 +168,14 @@ async def fetch_one_by_id(beatmap_id: int, /) -> AkatsukiBeatmap | None:
     if rec is None:
         return None
     return _parse_akatsuki_beatmap_record(rec)
+
+
+async def fetch_all_by_set(beatmapset_id: int, /) -> list[AkatsukiBeatmap]:
+    query = """\
+        SELECT * FROM beatmaps WHERE beatmapset_id = :beatmapset_id ORDER BY beatmap_id
+    """
+    recs = await state.database.fetch_all(query, {"beatmapset_id": beatmapset_id})
+    return [_parse_akatsuki_beatmap_record(rec) for rec in recs]
 
 
 async def fetch_one_by_id_and_lock(beatmap_id: int, /) -> AkatsukiBeatmap | None:
@@ -250,6 +273,13 @@ def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
         "bancho_creator_id": beatmap.bancho_creator_id,
         "bancho_creator_name": beatmap.bancho_creator_name,
         "key_count": beatmap.key_count,
+        "difficulty_name": beatmap.difficulty_name,
+        "cs": beatmap.cs,
+        "hp": beatmap.hp,
+        "stars": beatmap.stars,
+        "exact_bpm": beatmap.exact_bpm,
+        "osu_play_count": beatmap.osu_play_count,
+        "osu_pass_count": beatmap.osu_pass_count,
     }
 
 
@@ -260,14 +290,16 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
             ar, od, mode, max_combo, hit_length, total_length, bpm, ranked, latest_update,
             ranked_status_freezed, playcount, passcount, rating,
             bancho_ranked_status, count_circles, count_spinners, count_sliders,
-            bancho_creator_id, bancho_creator_name, key_count
+            bancho_creator_id, bancho_creator_name, key_count,
+            difficulty_name, cs, hp, stars, exact_bpm, osu_play_count, osu_pass_count
         )
         VALUES (
             :beatmap_id, :beatmapset_id, :beatmap_md5, :song_name, :file_name,
             :ar, :od, :mode, :max_combo, :hit_length, :total_length, :bpm, :ranked, :latest_update,
             :ranked_status_freezed, :playcount, :passcount, :rating,
             :bancho_ranked_status, :count_circles, :count_spinners, :count_sliders,
-            :bancho_creator_id, :bancho_creator_name, :key_count
+            :bancho_creator_id, :bancho_creator_name, :key_count,
+            :difficulty_name, :cs, :hp, :stars, :exact_bpm, :osu_play_count, :osu_pass_count
         )
     """
     await state.database.execute(
@@ -311,7 +343,14 @@ async def update(beatmap: AkatsukiBeatmap) -> None:
             count_sliders = :count_sliders,
             bancho_creator_id = :bancho_creator_id,
             bancho_creator_name = :bancho_creator_name,
-            key_count = :key_count
+            key_count = :key_count,
+            difficulty_name = :difficulty_name,
+            cs = :cs,
+            hp = :hp,
+            stars = :stars,
+            exact_bpm = :exact_bpm,
+            osu_play_count = :osu_play_count,
+            osu_pass_count = :osu_pass_count
         WHERE beatmap_id = :beatmap_id
     """
     await state.database.execute(query=query, values=_column_values(beatmap))

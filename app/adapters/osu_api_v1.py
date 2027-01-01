@@ -1,10 +1,12 @@
 import logging
 import random
+import time
 from datetime import datetime
 from typing import Any
 
 import httpx
 from pydantic import BaseModel
+from pydantic import Field
 
 from app import settings
 from app.adapters.osu_api_backoff import OsuApiBackoff
@@ -25,6 +27,7 @@ class Beatmap(BaseModel):
     approved_date: datetime | None
     last_update: datetime
     artist: str
+    artist_unicode: str | None
     beatmap_id: int
     beatmapset_id: int
     bpm: float
@@ -42,6 +45,7 @@ class Beatmap(BaseModel):
     genre_id: int
     language_id: int
     title: str
+    title_unicode: str | None
     total_length: int
     version: str
     file_md5: str
@@ -59,6 +63,7 @@ class Beatmap(BaseModel):
     video: int
     download_unavailable: int
     audio_unavailable: int
+    received_at: int = Field(default_factory=lambda: int(time.time()))
 
 
 async def fetch_one_beatmap(
@@ -67,7 +72,18 @@ async def fetch_one_beatmap(
     beatmap_md5: str | None = None,
 ) -> Beatmap | None:
     assert [beatmap_id, beatmap_md5].count(None) == 1
+    beatmaps = await _fetch_beatmaps(
+        {"b": beatmap_id} if beatmap_id else {"h": beatmap_md5},
+    )
+    return beatmaps[0] if beatmaps else None
 
+
+async def fetch_beatmapset(beatmapset_id: int) -> list[Beatmap]:
+    """All beatmaps of the set, or none if osu! doesn't have it."""
+    return await _fetch_beatmaps({"s": beatmapset_id})
+
+
+async def _fetch_beatmaps(params: dict[str, int | str | None]) -> list[Beatmap]:
     osu_api_v1_backoff.raise_if_unavailable(upstream="osu! API v1")
 
     osu_api_response_data: list[dict[str, Any]] | None = None
@@ -76,10 +92,7 @@ async def fetch_one_beatmap(
         osu_api_v1_key = random.choice(settings.OSU_API_V1_API_KEYS_POOL)
         response = await osu_api_v1_http_client.get(
             "api/get_beatmaps",
-            params={
-                "k": osu_api_v1_key,
-                **({"b": beatmap_id} if beatmap_id else {"h": beatmap_md5}),
-            },
+            params={"k": osu_api_v1_key, **params},
         )
         logging.debug(
             "Made request to the v1 osu! api",
@@ -99,28 +112,19 @@ async def fetch_one_beatmap(
                 upstream="osu! API v1",
                 endpoint=endpoint,
             )
-            return None
+            return []
         response.raise_for_status()
         osu_api_response_data = response.json()
-        if osu_api_response_data == []:
-            osu_api_v1_backoff.record_success(
-                upstream="osu! API v1",
-                endpoint=endpoint,
-            )
-            return None
         assert osu_api_response_data is not None
         osu_api_v1_backoff.record_success(upstream="osu! API v1", endpoint=endpoint)
-        return Beatmap(**osu_api_response_data[0])
+        return [Beatmap(**beatmap) for beatmap in osu_api_response_data]
     except OsuApiBackoffError:
         raise
     except Exception:
         osu_api_v1_backoff.record_failure(upstream="osu! API v1", endpoint=endpoint)
         logging.exception(
-            "Failed to fetch beatmap from osu! API v1",
-            extra={
-                "beatmap_id": beatmap_id,
-                "osu_api_response_data": osu_api_response_data,
-            },
+            "Failed to fetch beatmaps from osu! API v1",
+            extra={"params": params, "osu_api_response_data": osu_api_response_data},
         )
         raise
 
