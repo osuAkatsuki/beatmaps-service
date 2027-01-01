@@ -31,6 +31,7 @@ from app.common_models import GameMode
 from app.import_beatmap_tags import NEKOHA_MAX_BEATMAPSETS_PER_REQUEST
 from app.import_beatmap_tags import get_with_retries
 from app.import_beatmap_tags import mirror_client
+from app.repositories import beatmap_stars
 from app.repositories.akatsuki_beatmaps import OSU_DATA_COLUMNS
 from app.repositories.akatsuki_beatmaps import OsuData
 from app.repositories.akatsuki_beatmaps import update_is_set_complete
@@ -197,10 +198,7 @@ def match_beatmaps(
             difficulty_name=difficulty_name,
             cs=beatmap.cs,
             hp=beatmap.drain,
-            stars=beatmap.difficulty_rating,
             exact_bpm=beatmap.bpm,
-            bancho_playcount=beatmap.playcount,
-            bancho_passcount=beatmap.passcount,
             bancho_api_status=beatmap.ranked,
             artist=copy.artist,
             title=copy.title,
@@ -212,7 +210,6 @@ def match_beatmaps(
             language_id=language_id,
             has_video=copy.video,
             has_storyboard=copy.storyboard,
-            bancho_favourite_count=copy.favourite_count,
             bancho_submitted_at=copy.submitted_date,
             bancho_updated_at=copy.last_updated,
             bancho_ranked_at=copy.ranked_date,
@@ -222,6 +219,7 @@ def match_beatmaps(
                 "beatmap_id": beatmap.id,
                 "beatmap_md5": our_md5,
                 "song_name": f"{copy.artist} - {copy.title} [{difficulty_name}]",
+                "stars": beatmap.difficulty_rating,
                 **osu_data.model_dump(),
             },
         )
@@ -257,8 +255,17 @@ async def complete_beatmaps(values: list[dict[str, Any]]) -> None:
         WHERE beatmap_id = :beatmap_id AND beatmap_md5 = :beatmap_md5
         AND difficulty_name IS NULL
         """,
-        values,
+        [
+            {name: beatmap[name] for name in ("beatmap_id", "beatmap_md5", *columns)}
+            for beatmap in values
+        ],
     )
+    for beatmap in values:
+        await beatmap_stars.save(
+            beatmap["beatmap_id"],
+            beatmap_md5=beatmap["beatmap_md5"],
+            stars=beatmap["stars"],
+        )
 
 
 async def save_from_osu(beatmapset_id: int) -> bool:
