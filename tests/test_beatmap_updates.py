@@ -93,8 +93,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.unmeasurable: list[object] = []
         self.osu_beatmap_is_gone = False
         self.saved_ids: set[int] = set()
-        self.save_set = AsyncMock()
-        self.delete_set = AsyncMock()
+        self.is_set_complete = False
 
         async def fetch_from_osu(
             beatmap_id: int | None = None,
@@ -138,6 +137,13 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         async def delete(beatmap_md5: str) -> None:
             self.saved = None
 
+        async def update_is_set_complete(
+            beatmapset_id: int,
+            *,
+            is_complete: bool,
+        ) -> None:
+            self.is_set_complete = is_complete
+
         @contextlib.asynccontextmanager
         async def transaction() -> AsyncIterator[None]:
             yield
@@ -153,8 +159,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             (repository, "fetch_all_by_set", fetch_saved_set),
             (repository, "delete_by_md5", delete),
             (akatsuki_beatmaps.stored_osu_files, "delete", AsyncMock()),
-            (akatsuki_beatmaps.beatmapsets, "save", self.save_set),
-            (akatsuki_beatmaps.beatmapsets, "delete", self.delete_set),
+            (repository, "update_is_set_complete", update_is_set_complete),
             (repository, "create_or_replace", save),
             (repository, "update", save),
             (akatsuki_beatmaps.discord_webhooks, "schedule_hook", Mock()),
@@ -231,21 +236,20 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             "Artist - What  ReZero 3 (Mapper) [AB].osu",
         )
 
-    async def test_a_set_is_saved_once_all_of_its_beatmaps_are(self) -> None:
-        other = make_osu_api_beatmap(UNKNOWN_VERSION)
-        other.beatmap_id = 2
-        self.others_of_the_set = [other]
-        self.unmeasurable = [other]
+    async def test_a_set_is_complete_once_all_of_its_beatmaps_are_saved(self) -> None:
+        self.assertTrue(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertTrue(self.is_set_complete)
+
+        added = make_osu_api_beatmap(UNKNOWN_VERSION)
+        added.beatmap_id = 2
+        self.others_of_the_set = [added]
+        self.unmeasurable = [added]
         self.assertFalse(await akatsuki_beatmaps.save_beatmapset(1))
-        assert self.saved is not None
-        self.assertEqual(self.saved.beatmap_md5, NEW_VERSION)
-        self.save_set.assert_not_awaited()
-        # Nor does one from before there was another beatmap stay.
-        self.delete_set.assert_awaited_once()
+        self.assertFalse(self.is_set_complete)
 
         self.unmeasurable = []
         self.assertTrue(await akatsuki_beatmaps.save_beatmapset(1))
-        self.save_set.assert_awaited_once()
+        self.assertTrue(self.is_set_complete)
 
     async def test_saving_a_set_keeps_another_beatmap_with_the_same_md5(self) -> None:
         self.save_old_version(RANKED, frozen=True)

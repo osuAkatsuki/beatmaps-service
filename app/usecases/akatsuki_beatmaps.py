@@ -10,13 +10,12 @@ from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories import akatsuki_beatmaps
-from app.repositories import beatmapsets
 from app.repositories import stored_osu_files
 from app.repositories import unknown_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmapSortBy
+from app.repositories.akatsuki_beatmaps import OsuData
 from app.repositories.akatsuki_beatmaps import SortOrder
-from app.repositories.beatmapsets import Beatmapset
 from app.usecases import beatmap_measurements
 from app.usecases.beatmap_measurements import Measurements
 from app.usecases.beatmap_measurements import UnknownMaxComboError
@@ -89,41 +88,33 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
             if osu_api_beatmap.mode is GameMode.MANIA
             else None
         ),
-        difficulty_name=osu_api_beatmap.version,
-        cs=osu_api_beatmap.diff_size,
-        hp=osu_api_beatmap.diff_drain,
-        stars=osu_api_beatmap.difficultyrating,
-        exact_bpm=osu_api_beatmap.bpm,
-        osu_play_count=osu_api_beatmap.playcount,
-        osu_pass_count=osu_api_beatmap.passcount,
+        is_set_complete=False,
+        osu_data=OsuData(
+            difficulty_name=osu_api_beatmap.version,
+            cs=osu_api_beatmap.diff_size,
+            hp=osu_api_beatmap.diff_drain,
+            stars=osu_api_beatmap.difficultyrating,
+            exact_bpm=osu_api_beatmap.bpm,
+            bancho_playcount=osu_api_beatmap.playcount,
+            bancho_passcount=osu_api_beatmap.passcount,
+            bancho_api_status=osu_api_beatmap.approved,
+            artist=osu_api_beatmap.artist,
+            title=osu_api_beatmap.title,
+            artist_unicode=osu_api_beatmap.artist_unicode,
+            title_unicode=osu_api_beatmap.title_unicode,
+            source=osu_api_beatmap.source,
+            tags=osu_api_beatmap.tags,
+            genre_id=osu_api_beatmap.genre_id,
+            language_id=osu_api_beatmap.language_id,
+            has_video=bool(osu_api_beatmap.video),
+            has_storyboard=bool(osu_api_beatmap.storyboard),
+            bancho_favourite_count=osu_api_beatmap.favourite_count,
+            bancho_submitted_at=osu_api_beatmap.submit_date,
+            bancho_updated_at=osu_api_beatmap.last_update,
+            bancho_ranked_at=osu_api_beatmap.approved_date,
+        ),
     )
     return akatsuki_beatmap
-
-
-def _parse_beatmapset(osu_api_beatmaps: list[osu_api_v1.Beatmap]) -> Beatmapset:
-    """osu! sends what it says about the set with each of its beatmaps."""
-    beatmap = osu_api_beatmaps[0]
-    return Beatmapset(
-        beatmapset_id=beatmap.beatmapset_id,
-        artist=beatmap.artist,
-        title=beatmap.title,
-        artist_unicode=beatmap.artist_unicode,
-        title_unicode=beatmap.title_unicode,
-        creator_id=beatmap.creator_id,
-        creator_name=beatmap.creator,
-        source=beatmap.source,
-        tags=beatmap.tags,
-        genre_id=beatmap.genre_id,
-        language_id=beatmap.language_id,
-        has_video=bool(beatmap.video),
-        has_storyboard=bool(beatmap.storyboard),
-        favourite_count=beatmap.favourite_count,
-        # Some beatmaps of a set can be loved while the others stay in the graveyard.
-        osu_status=max(beatmap.approved for beatmap in osu_api_beatmaps),
-        submitted_at=beatmap.submit_date,
-        updated_at=max(beatmap.last_update for beatmap in osu_api_beatmaps),
-        ranked_at=beatmap.approved_date,
-    )
 
 
 def _is_ranked(status: RankedStatus) -> bool:
@@ -246,8 +237,7 @@ async def save_beatmapset(beatmapset_id: int) -> bool:
     osu_beatmap_ids = {beatmap.beatmap_id for beatmap in osu_api_beatmaps}
     our_beatmaps = await akatsuki_beatmaps.fetch_all_by_set(beatmapset_id)
     if not osu_beatmap_ids <= {beatmap.beatmap_id for beatmap in our_beatmaps}:
-        # A saved set has all of its beatmaps, so it isn't one until they are saved.
-        await beatmapsets.delete(beatmapset_id)
+        await akatsuki_beatmaps.update_is_set_complete(beatmapset_id, is_complete=False)
 
     are_saved = [await _save_one_of_set(beatmap) for beatmap in osu_api_beatmaps]
     for beatmap in our_beatmaps:
@@ -258,10 +248,10 @@ async def save_beatmapset(beatmapset_id: int) -> bool:
     our_beatmaps = await akatsuki_beatmaps.fetch_all_by_set(beatmapset_id)
     if not osu_api_beatmaps:
         return not our_beatmaps
-    if not all(are_saved) or any(b.difficulty_name is None for b in our_beatmaps):
+    if not all(are_saved) or any(b.osu_data is None for b in our_beatmaps):
         return False
 
-    await beatmapsets.save(_parse_beatmapset(osu_api_beatmaps))
+    await akatsuki_beatmaps.update_is_set_complete(beatmapset_id, is_complete=True)
     return True
 
 
@@ -393,7 +383,7 @@ async def fetch_one_by_md5(beatmap_md5: str) -> AkatsukiBeatmap | None:
 async def fetch_complete_beatmap(beatmap_id: int) -> AkatsukiBeatmap | None:
     """Our copy of a beatmap, or None if we don't have everything that osu! says about it."""
     beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
-    if beatmap is None or beatmap.difficulty_name is None:
+    if beatmap is None or beatmap.osu_data is None:
         return None
 
     if beatmap.deserves_update:
@@ -401,18 +391,15 @@ async def fetch_complete_beatmap(beatmap_id: int) -> AkatsukiBeatmap | None:
     return beatmap
 
 
-async def fetch_complete_beatmapset(
-    beatmapset_id: int,
-) -> tuple[Beatmapset, list[AkatsukiBeatmap]] | None:
-    """Our copy of a set and its beatmaps, or None if we don't have all of them."""
-    beatmapset = await beatmapsets.fetch_one(beatmapset_id)
+async def fetch_complete_beatmapset(beatmapset_id: int) -> list[AkatsukiBeatmap]:
+    """Our copies of all beatmaps of a set, or none if we don't have all of them."""
     beatmaps = await akatsuki_beatmaps.fetch_all_by_set(beatmapset_id)
-    if beatmapset is None or not beatmaps:
-        return None
+    if not all(beatmap.is_set_complete for beatmap in beatmaps):
+        return []
 
     if any(beatmap.deserves_update for beatmap in beatmaps):
         save_beatmapset_in_background(beatmapset_id)
-    return beatmapset, beatmaps
+    return beatmaps
 
 
 async def fetch_many(
