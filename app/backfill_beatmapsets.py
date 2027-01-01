@@ -31,8 +31,9 @@ from app.common_models import GameMode
 from app.import_beatmap_tags import NEKOHA_MAX_BEATMAPSETS_PER_REQUEST
 from app.import_beatmap_tags import get_with_retries
 from app.import_beatmap_tags import mirror_client
-from app.repositories import beatmapsets
-from app.repositories.beatmapsets import Beatmapset
+from app.repositories.akatsuki_beatmaps import OSU_DATA_COLUMNS
+from app.repositories.akatsuki_beatmaps import OsuData
+from app.repositories.akatsuki_beatmaps import update_is_set_complete
 from app.usecases import akatsuki_beatmaps
 from app.usecases.akatsuki_beatmaps import CHARS_NOT_IN_FILE_NAMES
 
@@ -75,18 +76,15 @@ async def main() -> None:
 async def backfill(nekoha: httpx.AsyncClient) -> None:
     last_id = 0
     saved_from_nekoha = asked_osu = incomplete = 0
-    while beatmapset_ids := await fetch_next_beatmapset_ids(after=last_id):
+    while beatmapset_ids := await fetch_incomplete_beatmapset_ids(after=last_id):
         last_id = beatmapset_ids[-1]
-        unsaved_ids = await leave_out_saved(beatmapset_ids)
-        if not unsaved_ids:
-            continue
-        left_for_osu = await save_from_nekoha(nekoha, unsaved_ids)
+        left_for_osu = await save_from_nekoha(nekoha, beatmapset_ids)
         for start in range(0, len(left_for_osu), SETS_SAVED_AT_ONCE):
             group = left_for_osu[start : start + SETS_SAVED_AT_ONCE]
             are_complete = await asyncio.gather(*map(save_from_osu, group))
             incomplete += are_complete.count(False)
 
-        saved_from_nekoha += len(unsaved_ids) - len(left_for_osu)
+        saved_from_nekoha += len(beatmapset_ids) - len(left_for_osu)
         asked_osu += len(left_for_osu)
         logging.info(
             "Backfilling beatmapsets",
@@ -99,30 +97,18 @@ async def backfill(nekoha: httpx.AsyncClient) -> None:
         )
 
 
-async def fetch_next_beatmapset_ids(*, after: int) -> list[int]:
+async def fetch_incomplete_beatmapset_ids(*, after: int) -> list[int]:
     recs = await state.database.fetch_all(
         """\
         SELECT DISTINCT beatmapset_id
         FROM beatmaps
-        WHERE beatmapset_id > :after
+        WHERE beatmapset_id > :after AND NOT is_set_complete
         ORDER BY beatmapset_id
         LIMIT :limit
         """,
         {"after": after, "limit": NEKOHA_MAX_BEATMAPSETS_PER_REQUEST},
     )
     return [rec["beatmapset_id"] for rec in recs]
-
-
-async def leave_out_saved(beatmapset_ids: list[int]) -> list[int]:
-    recs = await state.database.fetch_all(
-        f"""\
-        SELECT beatmapset_id
-        FROM beatmapsets
-        WHERE beatmapset_id IN ({",".join(map(str, beatmapset_ids))})
-        """,
-    )
-    saved_ids = {rec["beatmapset_id"] for rec in recs}
-    return [id for id in beatmapset_ids if id not in saved_ids]
 
 
 async def save_from_nekoha(
@@ -133,34 +119,12 @@ async def save_from_nekoha(
     ours = await fetch_our_beatmaps(beatmapset_ids)
     saved_ids: set[int] = set()
     for copy in await fetch_copies(nekoha, beatmapset_ids):
-        beatmaps = match_beatmaps(copy, ours[copy.id])
-        genre_id = copy.genre.id if copy.genre else None
-        language_id = copy.language.id if copy.language else None
-        if beatmaps is None or genre_id is None or language_id is None:
+        values = match_beatmaps(copy, ours[copy.id])
+        if values is None:
             continue
-        beatmapset = Beatmapset(
-            beatmapset_id=copy.id,
-            artist=copy.artist,
-            title=copy.title,
-            artist_unicode=copy.artist_unicode,
-            title_unicode=copy.title_unicode,
-            creator_id=copy.user_id,
-            creator_name=copy.creator,
-            source=copy.source,
-            tags=copy.tags,
-            genre_id=genre_id,
-            language_id=language_id,
-            has_video=copy.video,
-            has_storyboard=copy.storyboard,
-            favourite_count=copy.favourite_count,
-            osu_status=copy.ranked,
-            submitted_at=copy.submitted_date,
-            updated_at=copy.last_updated,
-            ranked_at=copy.ranked_date,
-        )
         async with state.database.transaction():
-            await complete_beatmaps(beatmaps)
-            await beatmapsets.save(beatmapset)
+            await complete_beatmaps(values)
+            await update_is_set_complete(copy.id, is_complete=True)
         saved_ids.add(copy.id)
     return [id for id in beatmapset_ids if id not in saved_ids]
 
@@ -213,7 +177,13 @@ def match_beatmaps(
 ) -> list[dict[str, Any]] | None:
     """What to save of each beatmap, or None if we don't have exactly these, in these versions."""
     copied_beatmaps = copy.beatmaps or []
-    if {beatmap.id for beatmap in copied_beatmaps} != ours.keys():
+    genre_id = copy.genre.id if copy.genre else None
+    language_id = copy.language.id if copy.language else None
+    if (
+        {beatmap.id for beatmap in copied_beatmaps} != ours.keys()
+        or genre_id is None
+        or language_id is None
+    ):
         return None
 
     values: list[dict[str, Any]] = []
@@ -222,18 +192,36 @@ def match_beatmaps(
         difficulty_name = match_difficulty_name(copy, beatmap, our_song_name)
         if beatmap.checksum != our_md5 or difficulty_name is None:
             return None
+        osu_data = OsuData(
+            difficulty_name=difficulty_name,
+            cs=beatmap.cs,
+            hp=beatmap.drain,
+            stars=beatmap.difficulty_rating,
+            exact_bpm=beatmap.bpm,
+            bancho_playcount=beatmap.playcount,
+            bancho_passcount=beatmap.passcount,
+            bancho_api_status=beatmap.ranked,
+            artist=copy.artist,
+            title=copy.title,
+            artist_unicode=copy.artist_unicode,
+            title_unicode=copy.title_unicode,
+            source=copy.source,
+            tags=copy.tags,
+            genre_id=genre_id,
+            language_id=language_id,
+            has_video=copy.video,
+            has_storyboard=copy.storyboard,
+            bancho_favourite_count=copy.favourite_count,
+            bancho_submitted_at=copy.submitted_date,
+            bancho_updated_at=copy.last_updated,
+            bancho_ranked_at=copy.ranked_date,
+        )
         values.append(
             {
                 "beatmap_id": beatmap.id,
                 "beatmap_md5": our_md5,
                 "song_name": f"{copy.artist} - {copy.title} [{difficulty_name}]",
-                "difficulty_name": difficulty_name,
-                "cs": beatmap.cs,
-                "hp": beatmap.drain,
-                "stars": beatmap.difficulty_rating,
-                "exact_bpm": beatmap.bpm,
-                "osu_play_count": beatmap.playcount,
-                "osu_pass_count": beatmap.passcount,
+                **osu_data.model_dump(),
             },
         )
     return values
@@ -258,18 +246,17 @@ def match_difficulty_name(
     return None
 
 
-async def complete_beatmaps(beatmaps: list[dict[str, Any]]) -> None:
+async def complete_beatmaps(values: list[dict[str, Any]]) -> None:
     """Leaves those that were saved again in the meantime as they are."""
+    columns = ["song_name", *OSU_DATA_COLUMNS]
     await state.database.execute_many(
-        """\
+        f"""\
         UPDATE beatmaps
-        SET song_name = :song_name, difficulty_name = :difficulty_name,
-            cs = :cs, hp = :hp, stars = :stars, exact_bpm = :exact_bpm,
-            osu_play_count = :osu_play_count, osu_pass_count = :osu_pass_count
+        SET {", ".join(f"{column} = :{column}" for column in columns)}
         WHERE beatmap_id = :beatmap_id AND beatmap_md5 = :beatmap_md5
         AND difficulty_name IS NULL
         """,
-        beatmaps,
+        values,
     )
 
 

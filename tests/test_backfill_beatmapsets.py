@@ -24,6 +24,10 @@ os.environ.setdefault("MINO_INCREASED_RATELIMIT_KEY", "test")
 os.environ.setdefault("OSU_DIRECT_INCREASED_RATELIMIT_KEY", "test")
 
 from app.adapters.osu_api_v2.models import BeatmapsetExtended
+from app.adapters.osu_api_v2.models import Genre
+from app.adapters.osu_api_v2.models import GenreId
+from app.adapters.osu_api_v2.models import Language
+from app.adapters.osu_api_v2.models import LanguageId
 from app.backfill_beatmapsets import match_beatmaps
 from tests.test_cheesegull_beatmaps import osu_api_beatmapset
 
@@ -39,6 +43,8 @@ def copy_of_set(
     copy = osu_api_beatmapset(1, beatmap_ids=[10])
     assert copy.beatmaps is not None
     copy.title = title
+    copy.genre = Genre(id=GenreId.UNSPECIFIED, name="Unspecified")
+    copy.language = Language(id=LanguageId.UNSPECIFIED, name="Unspecified")
     copy.beatmaps[0].version = name
     copy.beatmaps[0].mode_int = mode
     return copy
@@ -88,3 +94,6 @@ class BackfillBeatmapsetsTestCase(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertIsNone(match_beatmaps(copy, other))
+
+        copy.genre = None
+        self.assertIsNone(match_beatmaps(copy, {10: ours}))
