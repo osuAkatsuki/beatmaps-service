@@ -351,6 +351,17 @@ async def update_is_set_complete(beatmapset_id: int, *, is_complete: bool) -> No
     )
 
 
+async def update_latest_update(beatmap_id: int, *, latest_update: int) -> None:
+    await state.database.execute(
+        """\
+        UPDATE beatmaps
+        SET latest_update = :latest_update
+        WHERE beatmap_id = :beatmap_id
+        """,
+        {"beatmap_id": beatmap_id, "latest_update": latest_update},
+    )
+
+
 async def delete_by_md5(beatmap_md5: str, /) -> None:
     await state.database.execute(
         "DELETE FROM beatmaps WHERE beatmap_md5 = :beatmap_md5",

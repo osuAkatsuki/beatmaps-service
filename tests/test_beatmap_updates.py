@@ -144,6 +144,10 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         ) -> None:
             self.is_set_complete = is_complete
 
+        async def update_latest_update(beatmap_id: int, *, latest_update: int) -> None:
+            assert self.saved is not None
+            self.saved.latest_update = latest_update
+
         @contextlib.asynccontextmanager
         async def transaction() -> AsyncIterator[None]:
             yield
@@ -160,6 +164,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             (repository, "delete_by_md5", delete),
             (akatsuki_beatmaps.stored_osu_files, "delete", AsyncMock()),
             (repository, "update_is_set_complete", update_is_set_complete),
+            (repository, "update_latest_update", update_latest_update),
             (repository, "create_or_replace", save),
             (repository, "update", save),
             (akatsuki_beatmaps.discord_webhooks, "schedule_hook", Mock()),
@@ -251,6 +256,36 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await akatsuki_beatmaps.save_beatmapset(1))
         self.assertTrue(self.is_set_complete)
 
+    async def test_a_set_is_not_complete_if_one_was_added_while_it_was_saved(
+        self,
+    ) -> None:
+        added = make_cached_beatmap(UNKNOWN_VERSION)
+        added.beatmap_id = 2
+        self.save_old_version(PENDING, frozen=False)
+        assert self.saved is not None
+        with patch.object(
+            akatsuki_beatmaps.akatsuki_beatmaps,
+            "fetch_all_by_set",
+            AsyncMock(side_effect=[[self.saved], [self.saved, added]]),
+        ):
+            self.assertFalse(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertFalse(self.is_set_complete)
+
+    async def test_looking_up_a_beatmap_keeps_another_one_with_the_same_md5(
+        self,
+    ) -> None:
+        for other_is_gone in (False, True):
+            with self.subTest(other_is_gone=other_is_gone):
+                self.save_old_version(RANKED, frozen=True)
+                self.osu_version = OLD_VERSION
+                found_on_osu = make_osu_api_beatmap(OLD_VERSION)
+                found_on_osu.beatmap_id = 2
+                self.osu_beatmap_is_gone = other_is_gone
+                found = await akatsuki_beatmaps._save_new(found_on_osu)
+                await job_scheduling.await_running_jobs(timeout=1)
+                self.assertEqual(self.saved is None, other_is_gone)
+                self.assertEqual(found is not None, other_is_gone)
+
     async def test_saving_a_set_keeps_another_beatmap_with_the_same_md5(self) -> None:
         self.save_old_version(RANKED, frozen=True)
         other = make_osu_api_beatmap(OLD_VERSION)
@@ -275,6 +310,9 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 self.saved.playcount = plays
                 await akatsuki_beatmaps.save_beatmapset(1)
                 self.assertEqual(self.saved is None, is_deleted)
+                # Otherwise osu! would be asked each time somebody opens the page.
+                if self.saved is not None:
+                    self.assertFalse(self.saved.deserves_update)
 
     async def test_a_beatmap_that_osu_lacks_is_deleted_when_it_is_looked_up(
         self,
