@@ -3,6 +3,7 @@ from enum import Enum
 
 from databases.interfaces import Record
 from pydantic import BaseModel
+from pydantic import Field
 
 from app import state
 from app.common_models import GameMode
@@ -19,6 +20,37 @@ class AkatsukiBeatmapSortBy(str, Enum):
 class SortOrder(str, Enum):
     ASC = "asc"
     DESC = "desc"
+
+
+class OsuData(BaseModel):
+    """What only the page of a beatmap shows, exactly as osu! sends it. Each field is a column."""
+
+    difficulty_name: str
+    cs: float
+    hp: float
+    exact_bpm: float
+    bancho_api_status: int
+    """osu!'s number for it, not a RankedStatus."""
+
+    # The rest is about the set, and the same for all of its beatmaps.
+    artist: str
+    title: str
+    artist_unicode: str | None
+    """None if osu! doesn't have it, like the title's."""
+    title_unicode: str | None
+    source: str
+    tags: str
+    genre_id: int
+    language_id: int
+    has_video: bool
+    has_storyboard: bool
+    bancho_submitted_at: datetime
+    """In UTC, like the other times."""
+    bancho_updated_at: datetime
+    bancho_ranked_at: datetime | None
+
+
+OSU_DATA_COLUMNS = list(OsuData.model_fields)
 
 
 class AkatsukiBeatmap(BaseModel):
@@ -51,6 +83,10 @@ class AkatsukiBeatmap(BaseModel):
     bancho_creator_name: str
     key_count: int | None
     """Only mania maps have one."""
+    is_set_complete: bool
+    """Whether all beatmaps that osu! has in this set are saved."""
+    osu_data: OsuData | None = Field(exclude=True)
+    """None if it isn't saved yet. Not part of our API's answers."""
 
     @property
     def deserves_update(self) -> bool:
@@ -98,6 +134,12 @@ def _parse_akatsuki_beatmap_record(rec: Record) -> AkatsukiBeatmap:
         bancho_creator_id=rec["bancho_creator_id"],
         bancho_creator_name=rec["bancho_creator_name"],
         key_count=rec["key_count"],
+        is_set_complete=rec["is_set_complete"],
+        osu_data=(
+            OsuData.model_validate({column: rec[column] for column in OSU_DATA_COLUMNS})
+            if rec["difficulty_name"] is not None
+            else None
+        ),
     )
 
 
@@ -153,6 +195,14 @@ async def fetch_one_by_id(beatmap_id: int, /) -> AkatsukiBeatmap | None:
     if rec is None:
         return None
     return _parse_akatsuki_beatmap_record(rec)
+
+
+async def fetch_all_by_set(beatmapset_id: int, /) -> list[AkatsukiBeatmap]:
+    query = """\
+        SELECT * FROM beatmaps WHERE beatmapset_id = :beatmapset_id ORDER BY beatmap_id
+    """
+    recs = await state.database.fetch_all(query, {"beatmapset_id": beatmapset_id})
+    return [_parse_akatsuki_beatmap_record(rec) for rec in recs]
 
 
 async def fetch_one_by_id_and_lock(beatmap_id: int, /) -> AkatsukiBeatmap | None:
@@ -224,6 +274,8 @@ async def fetch_many(
 
 
 def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
+    """All columns but is_set_complete, which isn't about a single beatmap."""
+    assert beatmap.osu_data is not None
     return {
         "beatmap_id": beatmap.beatmap_id,
         "beatmapset_id": beatmap.beatmapset_id,
@@ -250,30 +302,17 @@ def _column_values(beatmap: AkatsukiBeatmap) -> dict[str, object]:
         "bancho_creator_id": beatmap.bancho_creator_id,
         "bancho_creator_name": beatmap.bancho_creator_name,
         "key_count": beatmap.key_count,
+        **beatmap.osu_data.model_dump(),
     }
 
 
 async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
-    query = """\
-        REPLACE INTO beatmaps (
-            beatmap_id, beatmapset_id, beatmap_md5, song_name, file_name,
-            ar, od, mode, max_combo, hit_length, total_length, bpm, ranked, latest_update,
-            ranked_status_freezed, playcount, passcount, rating,
-            bancho_ranked_status, count_circles, count_spinners, count_sliders,
-            bancho_creator_id, bancho_creator_name, key_count
-        )
-        VALUES (
-            :beatmap_id, :beatmapset_id, :beatmap_md5, :song_name, :file_name,
-            :ar, :od, :mode, :max_combo, :hit_length, :total_length, :bpm, :ranked, :latest_update,
-            :ranked_status_freezed, :playcount, :passcount, :rating,
-            :bancho_ranked_status, :count_circles, :count_spinners, :count_sliders,
-            :bancho_creator_id, :bancho_creator_name, :key_count
-        )
+    values = _column_values(beatmap)
+    query = f"""\
+        REPLACE INTO beatmaps ({", ".join(values)})
+        VALUES ({", ".join(f":{column}" for column in values)})
     """
-    await state.database.execute(
-        query=query,
-        values=_column_values(beatmap),
-    )
+    await state.database.execute(query=query, values=values)
     rec = await state.database.fetch_one(
         """\
         SELECT * FROM beatmaps WHERE beatmap_id = :beatmap_id
@@ -286,35 +325,36 @@ async def create_or_replace(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
 
 
 async def update(beatmap: AkatsukiBeatmap) -> None:
-    query = """\
+    values = _column_values(beatmap)
+    query = f"""\
         UPDATE beatmaps
-        SET beatmapset_id = :beatmapset_id,
-            beatmap_md5 = :beatmap_md5,
-            song_name = :song_name,
-            file_name = :file_name,
-            ar = :ar,
-            od = :od,
-            mode = :mode,
-            max_combo = :max_combo,
-            hit_length = :hit_length,
-            total_length = :total_length,
-            bpm = :bpm,
-            ranked = :ranked,
-            latest_update = :latest_update,
-            ranked_status_freezed = :ranked_status_freezed,
-            playcount = :playcount,
-            passcount = :passcount,
-            rating = :rating,
-            bancho_ranked_status = :bancho_ranked_status,
-            count_circles = :count_circles,
-            count_spinners = :count_spinners,
-            count_sliders = :count_sliders,
-            bancho_creator_id = :bancho_creator_id,
-            bancho_creator_name = :bancho_creator_name,
-            key_count = :key_count
+        SET {", ".join(f"{column} = :{column}" for column in values)}
         WHERE beatmap_id = :beatmap_id
     """
-    await state.database.execute(query=query, values=_column_values(beatmap))
+    await state.database.execute(query=query, values=values)
+
+
+async def update_is_set_complete(beatmapset_id: int, *, is_complete: bool) -> None:
+    query = """\
+        UPDATE beatmaps
+        SET is_set_complete = :is_complete
+        WHERE beatmapset_id = :beatmapset_id AND is_set_complete != :is_complete
+    """
+    await state.database.execute(
+        query,
+        {"beatmapset_id": beatmapset_id, "is_complete": is_complete},
+    )
+
+
+async def update_latest_update(beatmap_id: int, *, latest_update: int) -> None:
+    await state.database.execute(
+        """\
+        UPDATE beatmaps
+        SET latest_update = :latest_update
+        WHERE beatmap_id = :beatmap_id
+        """,
+        {"beatmap_id": beatmap_id, "latest_update": latest_update},
+    )
 
 
 async def delete_by_md5(beatmap_md5: str, /) -> None:

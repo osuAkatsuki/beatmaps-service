@@ -5,6 +5,7 @@ import time
 import unittest
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from unittest.mock import AsyncMock
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -42,6 +43,7 @@ from app.common_models import RankedStatus
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
 from app.usecases.beatmap_measurements import Measurements
+from app.usecases.beatmap_measurements import UnknownMaxComboError
 from tests.test_osu_file_cache import make_cached_beatmap
 from tests.test_osu_file_cache import make_osu_api_beatmap
 
@@ -87,13 +89,19 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         self.osu_version = NEW_VERSION
         self.osu_mode = GameMode.OSU
         self.while_waiting_for_osu = Mock()
+        self.others_of_the_set: list[object] = []
+        self.unmeasurable: list[object] = []
+        self.osu_beatmap_is_gone = False
+        self.saved_ids: set[int] = set()
+        self.is_set_complete = False
+        self.save_stars = AsyncMock()
 
         async def fetch_from_osu(
             beatmap_id: int | None = None,
             beatmap_md5: str | None = None,
         ) -> object:
             self.while_waiting_for_osu()
-            if beatmap_md5 not in (None, self.osu_version):
+            if self.osu_beatmap_is_gone or beatmap_md5 not in (None, self.osu_version):
                 return None
             beatmap = make_osu_api_beatmap(self.osu_version)
             beatmap.approved = OSU_API_STATUSES[self.osu_status]
@@ -101,7 +109,13 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
             beatmap.diff_size = 7.0
             return beatmap
 
+        async def fetch_set_from_osu(beatmapset_id: int) -> list[object]:
+            beatmap = await fetch_from_osu()
+            return [b for b in (beatmap, *self.others_of_the_set) if b is not None]
+
         async def measure(osu_api_beatmap: object) -> Measurements:
+            if osu_api_beatmap in self.unmeasurable:
+                raise UnknownMaxComboError
             return MEASURED
 
         async def fetch_saved(beatmap_id: int) -> AkatsukiBeatmap | None:
@@ -112,9 +126,28 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 return None
             return self.saved.model_copy()
 
+        async def fetch_saved_set(beatmapset_id: int) -> list[AkatsukiBeatmap]:
+            return [self.saved.model_copy()] if self.saved else []
+
         async def save(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap:
-            self.saved = beatmap
+            self.saved_ids.add(beatmap.beatmap_id)
+            if beatmap.beatmap_id == 1:
+                self.saved = beatmap
             return beatmap
+
+        async def delete(beatmap_md5: str) -> None:
+            self.saved = None
+
+        async def update_is_set_complete(
+            beatmapset_id: int,
+            *,
+            is_complete: bool,
+        ) -> None:
+            self.is_set_complete = is_complete
+
+        async def update_latest_update(beatmap_id: int, *, latest_update: int) -> None:
+            assert self.saved is not None
+            self.saved.latest_update = latest_update
 
         @contextlib.asynccontextmanager
         async def transaction() -> AsyncIterator[None]:
@@ -123,12 +156,19 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         repository = akatsuki_beatmaps.akatsuki_beatmaps
         for target, name, replacement in (
             (akatsuki_beatmaps.osu_api_v1, "fetch_one_beatmap", fetch_from_osu),
+            (akatsuki_beatmaps.osu_api_v1, "fetch_beatmapset", fetch_set_from_osu),
             (akatsuki_beatmaps.beatmap_measurements, "measure", measure),
             (repository, "fetch_one_by_id", fetch_saved),
             (repository, "fetch_one_by_id_and_lock", fetch_saved),
             (repository, "fetch_one_by_md5", fetch_saved_version),
+            (repository, "fetch_all_by_set", fetch_saved_set),
+            (repository, "delete_by_md5", delete),
+            (akatsuki_beatmaps.stored_osu_files, "delete", AsyncMock()),
+            (repository, "update_is_set_complete", update_is_set_complete),
+            (repository, "update_latest_update", update_latest_update),
             (repository, "create_or_replace", save),
             (repository, "update", save),
+            (akatsuki_beatmaps.beatmap_stars, "save", self.save_stars),
             (akatsuki_beatmaps.discord_webhooks, "schedule_hook", Mock()),
         ):
             patcher = patch.object(target, name, replacement)
@@ -179,6 +219,19 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
         assert self.saved is not None
         self.assertEqual(self.saved.playcount, 500)
 
+    async def test_stars_are_saved_with_new_and_old_beatmaps(self) -> None:
+        stars = make_osu_api_beatmap(NEW_VERSION).difficultyrating
+        for saved in (None, make_cached_beatmap(OLD_VERSION)):
+            with self.subTest(saved=saved):
+                self.saved = saved
+                self.save_stars.reset_mock()
+                await self.fetch_and_refresh()
+                self.save_stars.assert_awaited_with(
+                    1,
+                    beatmap_md5=NEW_VERSION,
+                    stars=stars,
+                )
+
     async def test_only_mania_maps_have_a_key_count(self) -> None:
         for mode, key_count in ((GameMode.MANIA, 7), (GameMode.OSU, None)):
             with self.subTest(mode):
@@ -187,6 +240,111 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 await self.fetch_and_refresh()
                 assert self.saved is not None
                 self.assertEqual(self.saved.key_count, key_count)
+
+    async def test_names_are_saved_as_osu_sends_them(self) -> None:
+        osu_api_beatmap = make_osu_api_beatmap(NEW_VERSION)
+        osu_api_beatmap.title = 'What? | "Re:Zero" <3'
+        osu_api_beatmap.version = "A/B"
+        beatmap = akatsuki_beatmaps._parse_akatsuki_beatmap_from_osu_api_v1_response(
+            osu_api_beatmap,
+            measurements=MEASURED,
+        )
+        self.assertEqual(beatmap.song_name, 'Artist - What? | "Re:Zero" <3 [A/B]')
+        # The client compares it with the name of the file that it has.
+        self.assertEqual(
+            beatmap.file_name,
+            "Artist - What  ReZero 3 (Mapper) [AB].osu",
+        )
+
+    async def test_a_set_is_complete_once_all_of_its_beatmaps_are_saved(self) -> None:
+        self.assertTrue(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertTrue(self.is_set_complete)
+
+        added = make_osu_api_beatmap(UNKNOWN_VERSION)
+        added.beatmap_id = 2
+        self.others_of_the_set = [added]
+        self.unmeasurable = [added]
+        self.assertFalse(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertFalse(self.is_set_complete)
+
+        self.unmeasurable = []
+        self.assertTrue(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertTrue(self.is_set_complete)
+
+    async def test_a_set_is_not_complete_if_one_was_added_while_it_was_saved(
+        self,
+    ) -> None:
+        added = make_cached_beatmap(UNKNOWN_VERSION)
+        added.beatmap_id = 2
+        self.save_old_version(PENDING, frozen=False)
+        assert self.saved is not None
+        with patch.object(
+            akatsuki_beatmaps.akatsuki_beatmaps,
+            "fetch_all_by_set",
+            AsyncMock(side_effect=[[self.saved], [self.saved, added]]),
+        ):
+            self.assertFalse(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertFalse(self.is_set_complete)
+
+    async def test_looking_up_a_beatmap_keeps_another_one_with_the_same_md5(
+        self,
+    ) -> None:
+        for other_is_gone in (False, True):
+            with self.subTest(other_is_gone=other_is_gone):
+                self.save_old_version(RANKED, frozen=True)
+                self.osu_version = OLD_VERSION
+                found_on_osu = make_osu_api_beatmap(OLD_VERSION)
+                found_on_osu.beatmap_id = 2
+                self.osu_beatmap_is_gone = other_is_gone
+                found = await akatsuki_beatmaps._save_new(found_on_osu)
+                await job_scheduling.await_running_jobs(timeout=1)
+                self.assertEqual(self.saved is None, other_is_gone)
+                self.assertEqual(found is not None, other_is_gone)
+
+    async def test_saving_a_set_keeps_another_beatmap_with_the_same_md5(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        other = make_osu_api_beatmap(OLD_VERSION)
+        other.beatmap_id = 2
+        self.osu_beatmap_is_gone = True
+        self.others_of_the_set = [other]
+        self.assertFalse(await akatsuki_beatmaps.save_beatmapset(1))
+        self.assertNotIn(2, self.saved_ids)
+
+    async def test_a_set_keeps_what_osu_lacks_if_it_was_played_or_ranked_here(
+        self,
+    ) -> None:
+        self.osu_beatmap_is_gone = True
+        for plays, frozen, is_deleted in (
+            (0, False, True),
+            (1, False, False),
+            (0, True, False),
+        ):
+            with self.subTest(plays=plays, frozen=frozen):
+                self.save_old_version(PENDING, frozen=frozen)
+                assert self.saved is not None
+                self.saved.playcount = plays
+                await akatsuki_beatmaps.save_beatmapset(1)
+                self.assertEqual(self.saved is None, is_deleted)
+                # Otherwise osu! would be asked each time somebody opens the page.
+                if self.saved is not None:
+                    self.assertFalse(self.saved.deserves_update)
+
+    async def test_a_beatmap_that_osu_lacks_is_deleted_when_it_is_looked_up(
+        self,
+    ) -> None:
+        self.osu_beatmap_is_gone = True
+        self.save_old_version(RANKED, frozen=True)
+        await self.fetch_and_refresh()
+        self.assertIsNone(self.saved)
+
+    async def test_a_newer_answer_from_osu_is_kept(self) -> None:
+        self.save_old_version(RANKED, frozen=True)
+        older_answer = make_osu_api_beatmap(NEW_VERSION)
+        assert self.saved is not None
+        self.saved.latest_update = older_answer.received_at + 1
+        await akatsuki_beatmaps._save_from_osu_api(older_answer)
+        self.assertEqual(self.saved.beatmap_md5, OLD_VERSION)
+        self.assertEqual(self.saved.playcount, 500)
 
     async def test_a_status_given_while_waiting_for_osu_is_kept(self) -> None:
         self.save_old_version(PENDING, frozen=False)
@@ -325,13 +483,13 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(found.ranked, RANKED)
 
     async def test_a_refresh_that_hangs_is_given_up(self) -> None:
-        async def hang(beatmap_id: int) -> None:
+        async def hang(beatmapset_id: int) -> None:
             await asyncio.Event().wait()
 
         self.save_old_version(RANKED, frozen=True)
         with (
-            patch.object(akatsuki_beatmaps.osu_api_v1, "fetch_one_beatmap", hang),
-            patch.object(akatsuki_beatmaps, "REFRESH_TIMEOUT_SECONDS", 0.01),
+            patch.object(akatsuki_beatmaps.osu_api_v1, "fetch_beatmapset", hang),
+            patch.object(akatsuki_beatmaps, "SAVE_SET_TIMEOUT_SECONDS", 0.01),
             self.assertLogs(level="WARNING"),
         ):
             await self.fetch_and_refresh()
@@ -343,7 +501,7 @@ class BeatmapUpdatesTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_only_so_many_beatmaps_are_refreshed_at_once(self) -> None:
         self.save_old_version(RANKED, frozen=True)
         with (
-            patch.object(akatsuki_beatmaps, "MAX_REFRESHES_AT_ONCE", 0),
+            patch.object(akatsuki_beatmaps, "MAX_SETS_SAVED_AT_ONCE", 0),
             self.assertLogs(level="WARNING"),
         ):
             self.assertIsNotNone(await self.fetch_and_refresh())
