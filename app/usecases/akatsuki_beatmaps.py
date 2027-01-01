@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import time
 
 from app import job_scheduling
 from app import state
@@ -228,27 +229,49 @@ async def _refresh(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
         return beatmap
 
 
-async def save_beatmapset(beatmapset_id: int) -> bool:
+async def save_beatmapset(
+    beatmapset_id: int,
+    *,
+    looked_up_id: int | None = None,
+) -> bool:
     """Saves what osu! says about a set and all of its beatmaps.
+
+    Beatmaps that osu! no longer has are deleted, but not if they were played here or have a
+    status from us, unless it's the one that a player looked up.
 
     Returns whether we have everything about all of them now.
     """
+    started_at = int(time.time())
     osu_api_beatmaps = await osu_api_v1.fetch_beatmapset(beatmapset_id)
-    osu_beatmap_ids = {beatmap.beatmap_id for beatmap in osu_api_beatmaps}
+    osu_ids = {beatmap.beatmap_id for beatmap in osu_api_beatmaps}
     our_beatmaps = await akatsuki_beatmaps.fetch_all_by_set(beatmapset_id)
-    if not osu_beatmap_ids <= {beatmap.beatmap_id for beatmap in our_beatmaps}:
+    our_ids = {beatmap.beatmap_id for beatmap in our_beatmaps}
+    if not osu_ids <= our_ids:
         await akatsuki_beatmaps.update_is_set_complete(beatmapset_id, is_complete=False)
 
     are_saved = [await _save_one_of_set(beatmap) for beatmap in osu_api_beatmaps]
     for beatmap in our_beatmaps:
+        if beatmap.beatmap_id in osu_ids:
+            continue
         is_ours_too = beatmap.playcount > 0 or beatmap.ranked_status_freezed
-        if beatmap.beatmap_id not in osu_beatmap_ids and not is_ours_too:
+        if is_ours_too and beatmap.beatmap_id != looked_up_id:
+            # Not due again at once, but older than the beatmaps that osu! still has.
+            await akatsuki_beatmaps.update_latest_update(
+                beatmap.beatmap_id,
+                latest_update=started_at - 1,
+            )
+        else:
             await _update_from_osu_api(beatmap)
 
     our_beatmaps = await akatsuki_beatmaps.fetch_all_by_set(beatmapset_id)
     if not osu_api_beatmaps:
         return not our_beatmaps
-    if not all(are_saved) or any(b.osu_data is None for b in our_beatmaps):
+    if (
+        not all(are_saved)
+        or any(beatmap.osu_data is None for beatmap in our_beatmaps)
+        # Added meanwhile, so there may be more of them that osu! didn't tell us about.
+        or any(beatmap.beatmap_id not in osu_ids | our_ids for beatmap in our_beatmaps)
+    ):
         return False
 
     await akatsuki_beatmaps.update_is_set_complete(beatmapset_id, is_complete=True)
@@ -256,16 +279,7 @@ async def save_beatmapset(beatmapset_id: int) -> bool:
 
 
 async def _save_one_of_set(osu_api_beatmap: osu_api_v1.Beatmap) -> bool:
-    same_version = await akatsuki_beatmaps.fetch_one_by_md5(osu_api_beatmap.file_md5)
-    if same_version and same_version.beatmap_id != osu_api_beatmap.beatmap_id:
-        # We can only have one beatmap with an md5, and saving this one would delete it.
-        logging.warning(
-            "Another beatmap has the same md5",
-            extra={
-                "beatmap_id": osu_api_beatmap.beatmap_id,
-                "other_beatmap_id": same_version.beatmap_id,
-            },
-        )
+    if await _fetch_other_with_same_md5(osu_api_beatmap) is not None:
         return False
     try:
         await _save_from_osu_api(osu_api_beatmap)
@@ -274,15 +288,29 @@ async def _save_one_of_set(osu_api_beatmap: osu_api_v1.Beatmap) -> bool:
     return True
 
 
+async def _fetch_other_with_same_md5(
+    osu_api_beatmap: osu_api_v1.Beatmap,
+) -> AkatsukiBeatmap | None:
+    """We can only have one beatmap with an md5, and saving the new one would delete this."""
+    beatmap = await akatsuki_beatmaps.fetch_one_by_md5(osu_api_beatmap.file_md5)
+    if beatmap is None or beatmap.beatmap_id == osu_api_beatmap.beatmap_id:
+        return None
+    logging.warning(
+        "Another beatmap has the same md5",
+        extra={
+            "beatmap_id": osu_api_beatmap.beatmap_id,
+            "other_beatmap_id": beatmap.beatmap_id,
+        },
+    )
+    return beatmap
+
+
 def save_beatmapset_in_background(
     beatmapset_id: int,
     *,
-    looked_up: AkatsukiBeatmap | None = None,
+    looked_up_id: int | None = None,
 ) -> None:
-    """If too many sets are being saved, it's left to the next request for this one.
-
-    The beatmap that a player looked up is deleted if osu! no longer has it.
-    """
+    """If too many sets are being saved, it's left to the next request for this one."""
     if beatmapset_id in saving_beatmapset_ids:
         return
     if len(saving_beatmapset_ids) >= MAX_SETS_SAVED_AT_ONCE:
@@ -295,9 +323,7 @@ def save_beatmapset_in_background(
     async def save() -> None:
         try:
             async with asyncio.timeout(SAVE_SET_TIMEOUT_SECONDS):
-                await save_beatmapset(beatmapset_id)
-                if looked_up is not None:
-                    await _update_if_still_due(looked_up.beatmap_id)
+                await save_beatmapset(beatmapset_id, looked_up_id=looked_up_id)
         except OsuApiBackoffError:
             pass
         except Exception:
@@ -313,12 +339,6 @@ def save_beatmapset_in_background(
     job_scheduling.schedule_job(save())
 
 
-async def _update_if_still_due(beatmap_id: int) -> None:
-    beatmap = await akatsuki_beatmaps.fetch_one_by_id(beatmap_id)
-    if beatmap is not None and beatmap.deserves_update:
-        await _update_from_osu_api(beatmap)
-
-
 async def _refresh_if_due(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
     """Asking osu! takes long, so whoever asked for the beatmap gets our copy meanwhile."""
     if beatmap.latest_update == 0:
@@ -326,12 +346,25 @@ async def _refresh_if_due(beatmap: AkatsukiBeatmap) -> AkatsukiBeatmap | None:
         return await _refresh(beatmap)
 
     if beatmap.deserves_update:
-        save_beatmapset_in_background(beatmap.beatmapset_id, looked_up=beatmap)
+        save_beatmapset_in_background(
+            beatmap.beatmapset_id,
+            looked_up_id=beatmap.beatmap_id,
+        )
     return beatmap
 
 
-async def _save_new(osu_api_beatmap: osu_api_v1.Beatmap) -> AkatsukiBeatmap:
-    """Whoever asked for the beatmap doesn't wait for the others of its set."""
+async def _save_new(osu_api_beatmap: osu_api_v1.Beatmap) -> AkatsukiBeatmap | None:
+    """Whoever asked for the beatmap doesn't wait for the others of its set.
+
+    None if osu! has another beatmap with the same md5, and we already have that one.
+    """
+    other = await _fetch_other_with_same_md5(osu_api_beatmap)
+    if other is not None:
+        # If it was deleted and uploaded again, only the new one is still there.
+        other = await _update_from_osu_api(other)
+        if other is not None and other.beatmap_md5 == osu_api_beatmap.file_md5:
+            return None
+
     beatmap = await _save_from_osu_api(osu_api_beatmap)
     save_beatmapset_in_background(beatmap.beatmapset_id)
     return beatmap
