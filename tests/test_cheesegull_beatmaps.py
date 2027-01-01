@@ -255,9 +255,8 @@ class CheesegullBeatmapsTestCase(unittest.IsolatedAsyncioTestCase):
             osu_api_beatmap,
             measurements=Measurements(max_combo=299, hit_length=118, total_length=128),
         )
-        beatmapset = akatsuki_beatmaps._parse_beatmapset([osu_api_beatmap])
         self.our_beatmap.return_value = beatmap
-        self.our_beatmapset.return_value = (beatmapset, [beatmap])
+        self.our_beatmapset.return_value = [beatmap]
 
         found_beatmap = await fetch_beatmap(1)
         found_beatmapset = await fetch_beatmapset(1)
