@@ -11,6 +11,7 @@ from app.adapters.osu_api_backoff import OsuApiBackoffError
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.repositories import akatsuki_beatmaps
+from app.repositories import beatmap_stars
 from app.repositories import stored_osu_files
 from app.repositories import unknown_beatmaps
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
@@ -94,10 +95,7 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
             difficulty_name=osu_api_beatmap.version,
             cs=osu_api_beatmap.diff_size,
             hp=osu_api_beatmap.diff_drain,
-            stars=osu_api_beatmap.difficultyrating,
             exact_bpm=osu_api_beatmap.bpm,
-            bancho_playcount=osu_api_beatmap.playcount,
-            bancho_passcount=osu_api_beatmap.passcount,
             bancho_api_status=osu_api_beatmap.approved,
             artist=osu_api_beatmap.artist,
             title=osu_api_beatmap.title,
@@ -109,7 +107,6 @@ def _parse_akatsuki_beatmap_from_osu_api_v1_response(
             language_id=osu_api_beatmap.language_id,
             has_video=bool(osu_api_beatmap.video),
             has_storyboard=bool(osu_api_beatmap.storyboard),
-            bancho_favourite_count=osu_api_beatmap.favourite_count,
             bancho_submitted_at=osu_api_beatmap.submit_date,
             bancho_updated_at=osu_api_beatmap.last_update,
             bancho_ranked_at=osu_api_beatmap.approved_date,
@@ -137,6 +134,16 @@ def _choose_status(
     return our_status if old_beatmap.ranked_status_freezed else osu_status
 
 
+async def _create(beatmap: AkatsukiBeatmap, *, stars: float) -> AkatsukiBeatmap:
+    beatmap = await akatsuki_beatmaps.create_or_replace(beatmap)
+    await beatmap_stars.save(
+        beatmap.beatmap_id,
+        beatmap_md5=beatmap.beatmap_md5,
+        stars=stars,
+    )
+    return beatmap
+
+
 async def _save_from_osu_api(
     osu_api_beatmap: osu_api_v1.Beatmap,
 ) -> AkatsukiBeatmap:
@@ -149,7 +156,7 @@ async def _save_from_osu_api(
 
     # Locking a row that doesn't exist would lock the ids around it, which can deadlock.
     if await akatsuki_beatmaps.fetch_one_by_id(new_beatmap.beatmap_id) is None:
-        return await akatsuki_beatmaps.create_or_replace(new_beatmap)
+        return await _create(new_beatmap, stars=osu_api_beatmap.difficultyrating)
 
     async with state.database.transaction():
         # Its status may have changed while we were waiting for osu!.
@@ -157,7 +164,7 @@ async def _save_from_osu_api(
             new_beatmap.beatmap_id,
         )
         if old_beatmap is None:
-            return await akatsuki_beatmaps.create_or_replace(new_beatmap)
+            return await _create(new_beatmap, stars=osu_api_beatmap.difficultyrating)
         if old_beatmap.latest_update > new_beatmap.latest_update:
             # Somebody saved a newer answer from osu! meanwhile.
             return old_beatmap
@@ -178,6 +185,11 @@ async def _save_from_osu_api(
         )
         # REPLACE locks more, and deadlocks with plays that are counted at the same time.
         await akatsuki_beatmaps.update(new_beatmap)
+        await beatmap_stars.save(
+            new_beatmap.beatmap_id,
+            beatmap_md5=new_beatmap.beatmap_md5,
+            stars=osu_api_beatmap.difficultyrating,
+        )
 
     if new_beatmap.ranked != old_beatmap.ranked:
         discord_webhooks.beatmap_status_changed(

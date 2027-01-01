@@ -104,8 +104,6 @@ class CheesegullBeatmap(BaseModel):
     HP: float
     TotalLength: int
     HitLength: int
-    Playcount: int
-    Passcount: int
     MaxCombo: int
     DifficultyRating: float
 
@@ -125,4 +123,3 @@ class CheesegullBeatmapset(BaseModel):
     HasVideo: bool
     Genre: int | None
     Language: int | None
-    Favourites: int

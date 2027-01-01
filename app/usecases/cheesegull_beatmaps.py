@@ -16,6 +16,7 @@ from app.common_models import CheesegullRankedStatus
 from app.common_models import GameMode
 from app.common_models import RankedStatus
 from app.expiring_lru_cache import ExpiringLruCache
+from app.repositories import beatmap_stars
 from app.repositories.akatsuki_beatmaps import AkatsukiBeatmap
 from app.usecases import akatsuki_beatmaps
 
@@ -56,8 +57,6 @@ def cheesegull_beatmap_from_osu_api_beatmap(
         HP=beatmap.drain,
         TotalLength=beatmap.total_length,
         HitLength=beatmap.hit_length,
-        Playcount=beatmap.playcount,
-        Passcount=beatmap.passcount,
         MaxCombo=beatmap.max_combo or 0,
         DifficultyRating=beatmap.difficulty_rating,
     )
@@ -90,11 +89,14 @@ def cheesegull_beatmapset_from_osu_api_beatmapset(
         Language=(
             osu_api_beatmapset.language.id if osu_api_beatmapset.language else None
         ),
-        Favourites=osu_api_beatmapset.favourite_count,
     )
 
 
-def cheesegull_beatmap_from_ours(beatmap: AkatsukiBeatmap) -> CheesegullBeatmap:
+def cheesegull_beatmap_from_ours(
+    beatmap: AkatsukiBeatmap,
+    *,
+    stars: float,
+) -> CheesegullBeatmap:
     osu_data = beatmap.osu_data
     assert osu_data is not None
     return CheesegullBeatmap(
@@ -110,15 +112,15 @@ def cheesegull_beatmap_from_ours(beatmap: AkatsukiBeatmap) -> CheesegullBeatmap:
         HP=osu_data.hp,
         TotalLength=beatmap.total_length,
         HitLength=beatmap.hit_length,
-        Playcount=osu_data.bancho_playcount,
-        Passcount=osu_data.bancho_passcount,
         MaxCombo=beatmap.max_combo,
-        DifficultyRating=osu_data.stars,
+        DifficultyRating=stars,
     )
 
 
 def cheesegull_beatmapset_from_ours(
     beatmaps: list[AkatsukiBeatmap],
+    *,
+    stars: dict[int, float],
 ) -> CheesegullBeatmapset:
     newest_beatmap = max(beatmaps, key=lambda beatmap: beatmap.latest_update)
     oldest_update = min(beatmap.latest_update for beatmap in beatmaps)
@@ -127,7 +129,8 @@ def cheesegull_beatmapset_from_ours(
     return CheesegullBeatmapset(
         SetID=newest_beatmap.beatmapset_id,
         ChildrenBeatmaps=[
-            cheesegull_beatmap_from_ours(beatmap) for beatmap in beatmaps
+            cheesegull_beatmap_from_ours(beatmap, stars=stars[beatmap.beatmap_id])
+            for beatmap in beatmaps
         ],
         # Some beatmaps of a set can be loved while the others stay in the graveyard.
         RankedStatus=max(
@@ -146,7 +149,6 @@ def cheesegull_beatmapset_from_ours(
         HasVideo=osu_data.has_video,
         Genre=osu_data.genre_id,
         Language=osu_data.language_id,
-        Favourites=osu_data.bancho_favourite_count,
     )
 
 
@@ -219,7 +221,9 @@ async def fetch_one_cheesegull_beatmap(
 ) -> CheesegullBeatmap | None:
     our_beatmap = await akatsuki_beatmaps.fetch_complete_beatmap(beatmap_id)
     if our_beatmap is not None:
-        return cheesegull_beatmap_from_ours(our_beatmap)
+        stars = await beatmap_stars.fetch_many([beatmap_id])
+        if beatmap_id in stars:
+            return cheesegull_beatmap_from_ours(our_beatmap, stars=stars[beatmap_id])
 
     cached = cheesegull_beatmaps_cache.get(beatmap_id)
     if cached is not None:
@@ -299,7 +303,10 @@ async def fetch_one_cheesegull_beatmapset(
 ) -> CheesegullBeatmapset | None:
     our_beatmaps = await akatsuki_beatmaps.fetch_complete_beatmapset(beatmapset_id)
     if our_beatmaps:
-        return cheesegull_beatmapset_from_ours(our_beatmaps)
+        our_ids = [beatmap.beatmap_id for beatmap in our_beatmaps]
+        stars = await beatmap_stars.fetch_many(our_ids)
+        if stars.keys() == set(our_ids):
+            return cheesegull_beatmapset_from_ours(our_beatmaps, stars=stars)
 
     cached = cheesegull_beatmapsets_cache.get(beatmapset_id)
     if cached is not None:
