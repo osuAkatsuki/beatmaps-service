@@ -187,7 +187,8 @@ def match_beatmaps(
         return None
 
     values: list[dict[str, Any]] = []
-    for beatmap in copied_beatmaps:
+    # By id, like everyone else who locks the beatmaps of a set, so that nobody deadlocks.
+    for beatmap in sorted(copied_beatmaps, key=lambda beatmap: beatmap.id):
         our_md5, our_song_name = ours[beatmap.id]
         difficulty_name = match_difficulty_name(copy, beatmap, our_song_name)
         if beatmap.checksum != our_md5 or difficulty_name is None:
